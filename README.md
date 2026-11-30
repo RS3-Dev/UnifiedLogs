@@ -1,3 +1,5 @@
+When reporting bugs check the [known issues page](known_issues.md) first. Then if your issue has not already been reported, [report it here](https://github.com/RS3-Dev/UnifiedLogs/issues).
+
 # Unified Logs
 
 This repository contains the released plugin runtime and JSON patches. Runtime code is updated when a new plugin version is released; patches can be updated between releases.
