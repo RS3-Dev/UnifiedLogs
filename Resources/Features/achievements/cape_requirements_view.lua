@@ -1,4 +1,4 @@
--- Render the cape requirements view
+-- Show a cape's requirements list with search, completion filters, and a detail guide panel
 local UI = require("Resources/Shared/ui/components")
 local ProgressStyle = require("Resources/Shared/ui/progress_style")
 local CapeRequirements = require("Resources/Features/achievements/cape_requirements")
@@ -60,6 +60,7 @@ function CapeRequirementsView:Remember(component)
     return component
 end
 
+-- Create one reusable requirement row slot (background, tree connectors, title, checkmark)
 function CapeRequirementsView:CreateRowSlot()
     local parent = UI.NewComponent(ui.Layer, self.scroll.content)
     parent.clickthrough = true

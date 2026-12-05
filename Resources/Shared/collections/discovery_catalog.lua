@@ -1,4 +1,4 @@
--- Build discovery logs from named client configs rather than frozen item lists.
+-- Build Menaphos, Anachronia Totem, and Slayer Codex logs directly from live game data
 local ClientConfig = require("Resources/Shared/client_config")
 local read, named, param = ClientConfig.Read, ClientConfig.Named, ClientConfig.Param
 local Catalog = {}
@@ -11,11 +11,13 @@ local function namespace(name) return read(config, name) end
 local function parameter(object, name) return param(object, named(namespace("Param"), name)) end
 local function enum(name) return read(named(namespace("Enum"), name), "values") or {} end
 
+-- Check whether a single bit flag is set in a packed progress integer
 function Catalog.BitCollected(entry, value)
     local integer = math.tointeger(tonumber(value) or 0)
     return integer ~= nil and (integer >> entry.bit) & 1 == 1
 end
 
+-- Read Menaphos journal collectibles (insects, jewels, and cats) from game configs
 function Catalog.Menaphos(yieldWork)
     local result = { groups = {}, logs = {} }
     local params = namespace("Param")
@@ -47,6 +49,7 @@ function Catalog.Menaphos(yieldWork)
     return result
 end
 
+-- Read Anachronia totem pieces and their owned/stored tracking variables
 function Catalog.Totems(yieldWork)
     local result = { groups = {}, logs = {} }
     local params = namespace("Param")
@@ -79,12 +82,14 @@ function Catalog.Totems(yieldWork)
     return result
 end
 
+-- Treat a totem piece as collected if it is either owned or stored on the totem
 function Catalog.TotemCollected(entry, value, progress)
     local stored = progress:GetValue(entry.storedVariable)
     return value == true or type(value) == "number" and value >= 1
         or stored == true or type(stored) == "number" and stored >= 1
 end
 
+-- Read Slayer Codex monster souls and their bit positions from game configs
 function Catalog.Souls(yieldWork)
     local byNPC, entries = {}, {}
     local params = namespace("Param")

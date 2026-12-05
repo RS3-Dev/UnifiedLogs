@@ -1,4 +1,4 @@
--- Load and save plugin settings
+-- Load, validate, and save user settings and per-character trophy checkboxes
 local Storage = require("Resources/Lib/storage")
 local Identity = require("Resources/Lib/player_identity")
 
@@ -259,7 +259,7 @@ function Settings.Load(registry)
     return remember(state, saved)
 end
 
--- Write settings only after a preference changes, never for page selection alone.
+-- Save settings only when a real preference changed, skipping tab switches
 function Settings.Save(state)
     local values = settingsValues(state)
     local current = preferences(values)
@@ -271,7 +271,7 @@ function Settings.Save(state)
     return true
 end
 
--- Persist manual trophy changes independently of settings and navigation.
+-- Save manually checked POH trophies separately for the active character
 function Settings.SaveTrophies(state)
     local key = Identity.Key(state.playerID, "trophies:v1")
     if key == nil or state.playerID ~= Identity.Current() then return false end

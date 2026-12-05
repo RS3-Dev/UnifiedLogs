@@ -1,4 +1,4 @@
--- Load combat achievement state in bounded client ticks
+-- Read combat achievement completion states in small batches across game ticks
 local CombatAchievementStateLoader = {}
 local Descriptions = require("Resources/Features/bosses/combat_achievement_descriptions")
 local AchievementText = require("Resources/Shared/achievements/achievement_text")
@@ -22,7 +22,7 @@ function CombatAchievementStateLoader.new(records, onChanged, options)
     }, CombatAchievementStateLoader)
 end
 
--- The virtualized table supplies its visible rows and overscan buffer.
+-- Prioritize reading the achievements currently visible on screen first
 function CombatAchievementStateLoader:SetVisibleRecords(records)
     self.visibleRecords = records or {}
 end

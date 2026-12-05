@@ -108,7 +108,7 @@ function CollectorCollectionsTab:RebuildRows(preserveScroll)
     self.ledger:SetData(data, preserveScroll)
 end
 
--- Keep collection metadata while completion variables load around the viewport.
+-- Show collector names right away while completion checks finish loading on screen
 function CollectorCollectionsTab:RebuildDeferred(preserveScroll)
     if self.preparer then self.preparer:Stop() end
     self.options.progress.viewport = true

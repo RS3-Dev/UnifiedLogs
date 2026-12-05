@@ -1,4 +1,4 @@
--- Render the boss page
+-- Build the PVM page (Drops, Combat Achievements, POH, Slayer, Abilities, Enchantments)
 local UI = require("Resources/Shared/ui/components")
 local LazyTabs = require("Resources/Shared/ui/lazy_tabs")
 local Settings = require("Resources/Lib/settings")
@@ -195,6 +195,7 @@ function BossPage:ClearModeViewReferences()
     self.abilitiesView = nil
 end
 
+-- Create the active PVM sub-tab page on demand
 function BossPage:CreateModeView(modeID, page)
     local workspaceWidth = self.root.width - WORKSPACE_X
     local contentHeight = self.root.height - SUBLOG_NAV_HEIGHT
@@ -320,6 +321,7 @@ function BossPage:DestroySidebarContent()
     self.emptySidebarText = nil
 end
 
+-- Rebuild the boss sidebar list matching the current search text
 function BossPage:RebuildCategories(preserveScroll)
     local previousY = preserveScroll
             and self.sidebarList ~= nil
@@ -439,6 +441,7 @@ function BossPage:SetShowPersonalBests(visible)
     if self:IsDropsActive() then self:RebuildDrops(true) end
 end
 
+-- Switch between PVM sub-tabs and show or hide the boss sidebar as needed
 function BossPage:SetMode(modeID, force)
     if self.prefetch ~= nil then self.prefetch:Cancel() end
     modeID = tonumber(modeID)

@@ -1,4 +1,4 @@
--- Render the relic loadouts tab
+-- Display Archaeology monolith relic presets and highlight the currently active loadout
 local UI = require("Resources/Shared/ui/components")
 local GameData = require("Resources/Lib/game_data")
 local SidebarList = require("Resources/Shared/ui/sidebar_list")
@@ -18,6 +18,7 @@ local function powerSpriteName(record)
     return suffix ~= nil and ("ARCH_ICON_RELIC_64PX_" .. suffix) or nil
 end
 
+-- Read which relic loadout preset is currently active on the player's monolith
 local function activeLoadout(loadouts)
     if type(loadouts) ~= "table" then return nil end
     local value = GameData.VariableValueByID(loadouts.activeVarBitId)
@@ -83,6 +84,7 @@ function RelicLoadoutsTab:RebuildSidebar()
     })
 end
 
+-- Draw the three relic slots and total monolith power cost for the selected preset
 function RelicLoadoutsTab:RebuildDetail()
     if self.detailLayer ~= nil then self.detailLayer:Destroy() end
     self.detailLayer = UI.ContentLayer(self.workspace)

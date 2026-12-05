@@ -1,4 +1,4 @@
--- Render collection sidebars and item grids
+-- Shared collection log page with a searchable sidebar and scrollable item grids
 local CollectionLogPage = {}
 CollectionLogPage.__index = CollectionLogPage
 
@@ -142,7 +142,7 @@ function CollectionLogPage.new(parent, options)
     return self
 end
 
--- Warm item progress variables and object metadata in the background while hovering a sidebar group.
+-- Preload a hovered group's progress and item icons in the background
 function CollectionLogPage:StartGroupPrefetch(groupName, isAllowed)
     if groupName == nil or groupName == self.selected or groupName == self.aggregateSelection then
         return nil
@@ -370,7 +370,7 @@ function CollectionLogPage:RebuildGrid(preserveScroll)
     end
 end
 
--- Only rebind pooled rows as bounded preparation jobs complete.
+-- Update the visible item grid as background batches finish loading
 function CollectionLogPage:RefreshPreparedProgress()
     if self.preparer == nil then return end
     local collected, total = 0, 0

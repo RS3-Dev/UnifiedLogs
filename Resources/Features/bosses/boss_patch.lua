@@ -1,4 +1,4 @@
--- Fetch boss catalogue additions published between plugin releases
+-- Download, validate, and save boss log updates published between plugin releases
 local Json = require("Resources/Lib/json")
 local Storage = require("Resources/Lib/storage")
 
@@ -70,7 +70,7 @@ function BossPatch.Decode(text)
     }
 end
 
--- Legacy payloads without version metadata still use content comparison.
+-- Check if two patches have the same version and revision number
 function BossPatch.SameVersion(left, right)
     return type(left) == "table" and type(right) == "table"
         and type(left.version) == "string" and math.type(left.revision) == "integer"
@@ -91,7 +91,7 @@ function BossPatch.Current()
     return BossPatch.current
 end
 
--- Inspect the active in-memory payload, including newly downloaded updates.
+-- Return the currently loaded patch details for the diagnostics window
 function BossPatch.StoredValues()
     BossPatch.Current()
     local text = BossPatch.text
@@ -162,6 +162,7 @@ function BossPatch.Fetch(onChanged, onDone)
     return true
 end
 
+-- Cancel any pending patch download or chunked save when the plugin shuts down
 function BossPatch.Shutdown()
     Storage.CancelChunkedWrite(STORAGE_KEY)
     local request = BossPatch.request

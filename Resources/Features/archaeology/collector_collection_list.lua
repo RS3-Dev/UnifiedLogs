@@ -1,4 +1,4 @@
--- Render the collector collection list
+-- Scrollable list of Archaeology collector logs that only draws rows visible on screen
 local UI = require("Resources/Shared/ui/components")
 local GameData = require("Resources/Lib/game_data")
 local ItemGrid = require("Resources/Shared/ui/item_grid")
@@ -29,6 +29,7 @@ local function recordLayout(record, width)
     return columns, ROW_HEIGHT + math.ceil(itemCount / columns) * (SLOT_SIZE + SLOT_GAP) + 8
 end
 
+-- Calculate the vertical position and height of every collector header and artefact grid
 local function buildLayouts(groups, showGroupHeaders, rowWidth)
     local layouts, contentHeight = {}, 0
     for groupIndex, group in ipairs(groups) do
@@ -181,6 +182,7 @@ function CollectorCollectionList:RenderRange(first, last)
     self.renderedRangeKey = key
 end
 
+-- Draw only the collector entries currently visible in the scroll area
 function CollectorCollectionList:Refresh()
     local layouts = self.layouts
     if self.rowScroll == nil or self.rowScroll.root == nil then return end

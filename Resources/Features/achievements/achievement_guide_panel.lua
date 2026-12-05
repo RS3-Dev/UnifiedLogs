@@ -93,7 +93,7 @@ function AchievementGuidePanel:Build()
     ProgressStyle.Frame(self.root, 0, 0, width, height)
 end
 
--- The guide can contain thousands of requirements; retain only viewport rows.
+-- Guides can have thousands of rows, so only draw the ones currently on screen
 function AchievementGuidePanel:RefreshRows()
     if self.scroll == nil then return end
     local first = math.max(1, math.floor(self.scroll.scrollY / ROW_HEIGHT))

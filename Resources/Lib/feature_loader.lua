@@ -1,4 +1,4 @@
--- Coordinate bounded feature loading, readiness, and cancellation
+-- Load each feature's data in small steps across game ticks so the game does not freeze
 local FrameBudget = require("Resources/Lib/frame_budget")
 
 local FeatureLoader = {
@@ -37,6 +37,7 @@ local function startNext()
     FrameBudget.Acquire(FeatureLoader)
 end
 
+-- Queue a section to load in the background, prioritizing clicked tabs over hover preloads
 function FeatureLoader.LoadFeatureAsync(registry, sectionID, callback, options)
     options = options or {}
     if FeatureLoader.ready[registry.byID[sectionID]] then

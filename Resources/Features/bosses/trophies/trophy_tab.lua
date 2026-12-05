@@ -1,4 +1,4 @@
--- Render the trophy tab
+-- Display POH boss trophies with a 3D preview and right-click menu to mark found trophies
 local UI = require("Resources/Shared/ui/components")
 local ItemGrid = require("Resources/Shared/ui/item_grid")
 local CollectionGroupPanel = require("Resources/Shared/ui/collection_group_panel")
@@ -85,6 +85,7 @@ function TrophyTab:UpdateCatalogueCount()
     end
 end
 
+-- Toggle whether a trophy is manually marked as found and save it for this character
 function TrophyTab:SetTrophyFound(index, found)
     local entry = self.entries[index]
     if entry == nil then return false end

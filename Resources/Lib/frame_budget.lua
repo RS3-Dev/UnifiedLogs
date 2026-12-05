@@ -1,4 +1,4 @@
--- Adapt per-tick work slices using recent client frame times when available.
+-- Slow down background work when game frames take longer than normal
 local FrameBudget = {}
 
 local EVENT_ID = "unifiedlogs_frame_budget"
@@ -16,6 +16,7 @@ local function onDraw(event)
     end
 end
 
+-- Start watching frame times while a background task is active
 function FrameBudget.Acquire(owner)
     if owner == nil or owners[owner] then return end
     owners[owner] = true
@@ -27,6 +28,7 @@ function FrameBudget.Acquire(owner)
     end
 end
 
+-- Stop watching frame times once no background tasks remain
 function FrameBudget.Release(owner)
     if owner == nil or not owners[owner] then return end
     owners[owner] = nil

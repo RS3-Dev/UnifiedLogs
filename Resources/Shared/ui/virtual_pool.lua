@@ -1,11 +1,11 @@
--- Shared viewport math and pooled row synchronization for virtualized lists.
+-- Helper for scrollable lists that reuse a small set of visible UI rows
 local VirtualPool = {}
 
 function VirtualPool.SetVisible(component, visible)
     if component ~= nil then component.hidden = not visible end
 end
 
--- Binary-search variable-height rows intersecting [visibleTop, visibleBottom).
+-- Find only the rows currently inside the visible scroll window
 function VirtualPool.VisibleRows(rows, visibleTop, visibleBottom)
     local visible = {}
     local low, high = 1, #rows
@@ -22,7 +22,7 @@ function VirtualPool.VisibleRows(rows, visibleTop, visibleBottom)
     return visible
 end
 
--- Grow a slot pool to at least `needed` entries.
+-- Create extra reusable row slots if more rows are visible than we currently have
 function VirtualPool.Ensure(pool, needed, createSlot)
     while #pool < needed do
         local slot = createSlot()
@@ -30,7 +30,7 @@ function VirtualPool.Ensure(pool, needed, createSlot)
     end
 end
 
--- Synchronize a pool of variable-height rows with optional change-key skipping.
+-- Update visible row slots with new data and hide any unused slots
 function VirtualPool.SyncRows(pool, visible, createSlot, renderSlot, hideSlot, stateKey)
     VirtualPool.Ensure(pool, #visible, createSlot)
     for index, slot in ipairs(pool) do

@@ -1,4 +1,4 @@
--- Guard PersistentDB access and provide atomic, tick-paced chunked string persistence.
+-- Safely read, write, and delete saved plugin data, splitting large text into small chunks
 local Storage = {
     CHUNK_SIZE = 4096,
 }
@@ -14,16 +14,19 @@ local function hasMethod(name)
     return ok and fn ~= nil
 end
 
+-- Read a saved table from local storage
 function Storage.ReadStructured(key)
     local ok, value = pcall(function() return PersistentDB:GetStructuredData(key) end)
     return ok and value or nil
 end
 
+-- Save a table to local storage
 function Storage.WriteStructured(key, value)
     local ok, result = pcall(function() return PersistentDB:SetStructuredData(key, value) end)
     return ok and result ~= false
 end
 
+-- Read a saved text string from local storage
 function Storage.ReadString(key)
     if hasMethod("GetString") then
         local ok, value = pcall(function() return PersistentDB:GetString(key) end)
@@ -34,6 +37,7 @@ function Storage.ReadString(key)
     return type(saved) == "table" and type(saved.v) == "string" and saved.v or nil
 end
 
+-- Save a text string to local storage
 function Storage.WriteString(key, value)
     if type(value) ~= "string" then return false end
     if hasMethod("SetString") then
@@ -51,6 +55,7 @@ function Storage.CheckExists(key)
     return ok and exists == true or false
 end
 
+-- List all saved storage keys starting with a given prefix
 function Storage.KeysWithPrefix(prefix)
     local keys = {}
     local ok = pcall(function()
@@ -66,6 +71,7 @@ function Storage.KeysWithPrefix(prefix)
     return keys
 end
 
+-- Delete a saved key if it exists
 function Storage.Delete(key)
     if not hasMethod("Delete") then return false end
     local exists = Storage.CheckExists(key)
@@ -79,6 +85,7 @@ local function chunkKey(baseKey, generation, index)
     return baseKey .. ":chunk:" .. generation .. ":" .. tostring(index)
 end
 
+-- Read the index that records which chunk slot (a or b) is active and how many chunks it has
 local function readManifest(baseKey)
     local raw = Storage.ReadString(manifestKey(baseKey))
     if type(raw) ~= "string" then return nil, nil, nil end
@@ -92,7 +99,7 @@ local function readManifest(baseKey)
     return generation, count, bytes
 end
 
--- Reassemble a published A/B chunked string, rejecting missing or truncated chunks.
+-- Combine saved chunks back into the full text, returning nil if any piece is missing
 function Storage.ReadChunked(baseKey)
     if type(baseKey) ~= "string" or baseKey == "" then return nil end
     local generation, count, expectedBytes = readManifest(baseKey)
@@ -117,6 +124,7 @@ local function stopStandalonePump()
     end
 end
 
+-- Start the next queued save job, writing to the alternate chunk slot so old data stays intact
 local function beginNextJob()
     if activeJob ~= nil or #queue == 0 then return end
     local spec = table.remove(queue, 1)
@@ -142,6 +150,7 @@ local function beginNextJob()
     }
 end
 
+-- Finish the current save job and delete any partial chunks if it failed
 local function finishActive(ok, reason)
     local job = activeJob
     activeJob = nil
@@ -155,7 +164,7 @@ local function finishActive(ok, reason)
     stopStandalonePump()
 end
 
--- Execute at most one small DB step per Logic tick on the main thread.
+-- Run one small step of the active save job (write chunks, update index, or delete old chunks)
 function Storage.Tick()
     if activeJob == nil then
         beginNextJob()
@@ -217,7 +226,7 @@ function Storage.Tick()
     return false
 end
 
--- Subscribe once on the main thread during App:Start so HTTP callbacks never subscribe events.
+-- Start the background tick loop that processes queued chunk saves on the main thread
 function Storage.StartPump()
     pumpOwnedByApp = true
     if pumpSubscribed or Event == nil or Event.Logic == nil or Event.Logic.Subscribe == nil then return end
@@ -253,8 +262,7 @@ function Storage.Shutdown()
     end
 end
 
--- Queue a string to be written in bounded chunks across Logic ticks with atomic A/B publishing.
--- Safe to call from HTTP callbacks: touches zero PersistentDB or Event APIs when the app pump is active.
+-- Split large text into smaller chunks and queue them to be saved over multiple game ticks
 function Storage.WriteChunkedAsync(baseKey, text, options)
     options = options or {}
     if type(baseKey) ~= "string" or baseKey == "" or type(text) ~= "string" then

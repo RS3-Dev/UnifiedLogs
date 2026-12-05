@@ -1,4 +1,4 @@
--- Render the relics tab
+-- Display unlocked Archaeology relics grouped by category
 local GameData = require("Resources/Lib/game_data")
 local SidebarList = require("Resources/Shared/ui/sidebar_list")
 local ScrollableItemList = require("Resources/Shared/ui/scrollable_item_list")
@@ -139,6 +139,7 @@ function RelicsTab:UpdateLoadingOverlay()
     })
 end
 
+-- Rebuild the visible relic grid, loading items in small batches when viewing All relics
 function RelicsTab:Rebuild(preserveScroll)
     local deferred = self.options.deferCollections and self.selected == ALL_RELICS
     if self.options.progress then self.options.progress.viewport = deferred end

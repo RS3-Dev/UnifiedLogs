@@ -1,4 +1,4 @@
--- Reuse native sidebar rows inside PrettyUI's clipped viewport.
+-- Scrollable sidebar list that reuses only the rows currently visible on screen
 local UI = require("Resources/Shared/ui/components")
 local VirtualSidebar = {}
 

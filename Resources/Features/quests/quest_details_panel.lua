@@ -1,4 +1,4 @@
--- Render the quest details panel
+-- Draw the selected quest's skill requirements and prerequisite quest list
 local SkillIcons = require("Resources/Shared/skills/skill_icons")
 local UI = require("Resources/Shared/ui/components")
 local SidebarList = require("Resources/Shared/ui/sidebar_list")
@@ -96,6 +96,7 @@ function QuestDetailsPanel:RenderHeaders(state, columnTop, skillWidth, questX, q
         state.completedQuests, #state.chain)
 end
 
+-- Draw the skill requirements column with icons and player level comparisons
 function QuestDetailsPanel:RenderSkills(state, skillWidth, scrollTop, scrollHeight)
     local skills = state.skills
     self.skillScroll = prettyui.SimpleView.new(self.root, {
@@ -137,6 +138,7 @@ function QuestDetailsPanel:RenderSkills(state, skillWidth, scrollTop, scrollHeig
     self.skillScroll:SetContentHeight(math.max(scrollHeight, skillY))
 end
 
+-- Draw the prerequisite quests column in linear or tree order
 function QuestDetailsPanel:RenderOrder(state, options, questX, questWidth, scrollTop, scrollHeight)
     local orderRows = state.orderRows
     self.orderScroll = prettyui.SimpleView.new(self.root, {

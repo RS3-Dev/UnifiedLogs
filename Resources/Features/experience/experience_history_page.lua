@@ -377,6 +377,7 @@ function ExperienceHistoryPage:CurrentDate()
     return { year = 2026, month = 10, day = 10 }
 end
 
+-- Jump to a preset date range ending on today (1D, 7D, or 30D)
 function ExperienceHistoryPage:SelectQuickRange(days)
     local count = math.max(1, math.floor(tonumber(days) or 1))
     local today = self:CurrentDate()

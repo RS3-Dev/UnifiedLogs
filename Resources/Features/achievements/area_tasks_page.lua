@@ -1,4 +1,4 @@
--- Discover area task sets from native metadata and load only the selected area.
+-- Find regional Area Task sets from game data and only load tasks for the chosen region
 local UI = require("Resources/Shared/ui/components")
 local LoadingState = require("Resources/Shared/ui/loading_state")
 local ClientConfig = require("Resources/Shared/client_config")

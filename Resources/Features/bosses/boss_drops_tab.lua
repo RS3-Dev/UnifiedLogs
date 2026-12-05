@@ -1,4 +1,4 @@
--- Render the boss drops tab
+-- Show boss drop logs, kill counts, and personal-best record tables
 local CollectionEntries = require("Resources/Shared/collections/collection_entries")
 local UI = require("Resources/Shared/ui/components")
 local GameData = require("Resources/Lib/game_data")
@@ -45,6 +45,7 @@ local function formatTime(value, tickSeconds)
     return string.format("%d:%04.1f", minutes, seconds - minutes * 60)
 end
 
+-- Format a boss kill time or metric value for display
 local function formatMetric(progress, metric, tickSeconds)
     local kind = metric.kind
     if kind == "minutes_seconds" then
@@ -154,6 +155,7 @@ function BossDropsTab:RenderVirtualGroups(preparedGroups, rowWidth, previousY, p
     self.itemLedger:Refresh()
 end
 
+-- Draw the personal-best record table above a boss's drop log
 function BossDropsTab:RenderRecordMatrix(records, rowWidth, y)
     local columns = metricColumns(records)
     if #records == 0 or #columns == 0 then return y end
@@ -202,6 +204,7 @@ function BossDropsTab:DestroyKillCountDisplay()
     self.killCountLayer, self.killCountItems = nil, nil
 end
 
+-- Display normal/hard mode kill counts next to the boss heading
 function BossDropsTab:RenderKillCounts(metrics)
     self:DestroyKillCountDisplay()
     local items, summaries, hasIcon = {}, {}, false
@@ -278,6 +281,7 @@ function BossDropsTab:RenderKillCounts(metrics)
     end
 end
 
+-- Rebuild the drop grid, kill counts, and personal bests for the selected boss
 function BossDropsTab:Rebuild(categoryName, groups, preserveScroll)
     local aggregate = categoryName == (self.options.aggregateLabel or "All bosses")
     if self.options.deferCollections then self.progress.viewport = aggregate end
@@ -383,7 +387,7 @@ function BossDropsTab:Rebuild(categoryName, groups, preserveScroll)
     if preserveScroll then self.scroll:SetScrollPosition(previousY) end
 end
 
--- Build aggregate row geometry immediately and resolve only bounded item batches.
+-- Build the "All bosses" list right away and load item icons in small batches as you scroll
 function BossDropsTab:RebuildDeferred(groups, preserveScroll)
     if self.preparer then self.preparer:Stop(); self.preparer = nil end
     if self.itemLedger == nil then

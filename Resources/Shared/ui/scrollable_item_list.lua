@@ -1,4 +1,4 @@
--- Render pooled virtualized item grids for collection logs
+-- Draw scrollable collection grids by reusing a small pool of visible rows
 local UI = require("Resources/Shared/ui/components")
 local ProgressStyle = require("Resources/Shared/ui/progress_style")
 local ItemGrid = require("Resources/Shared/ui/item_grid")
@@ -11,6 +11,7 @@ local SLOT_SIZE, SLOT_GAP, BODY_TOP_PADDING, BODY_BOTTOM_PADDING = 40, 4, 4, 4
 local setVisible = VirtualPool.SetVisible
 local RECT_KEYS = { "background", "wedge", "borderTop", "borderBottom", "borderLeft", "borderRight" }
 
+-- Create one reusable row container with background, text, borders, and checkmark
 function ScrollableItemList:_CreateRowSlot()
     local parent = UI.NewComponent(ui.Layer, self.scroll.content)
     parent.clickthrough = true
@@ -39,6 +40,7 @@ function ScrollableItemList:_HideRowSlot(slot)
     if slot.grid ~= nil then slot.grid:SetHidden(true) end
 end
 
+-- Create one shared tooltip reused by every item icon in this list
 function ScrollableItemList:_EnsureSharedTooltip()
     if self.sharedTooltip ~= nil then return self.sharedTooltip, self.tooltipTarget end
     local target = UI.ContentLayer(self.scroll.content)
@@ -132,6 +134,7 @@ function ScrollableItemList:_RenderRow(slot, row)
     end
 end
 
+-- Turn collection groups into a flat list of header and item rows with their scroll positions
 function ScrollableItemList:_BuildRows(groups)
     local rows, y = {}, self.startY
     for groupIndex, group in ipairs(groups or {}) do
@@ -197,6 +200,7 @@ function ScrollableItemList:_BuildRows(groups)
     self.rows, self.contentHeight = rows, y + self.bottomPadding
 end
 
+-- Update only the rows currently visible in the scroll area and hide unused row slots
 function ScrollableItemList:Refresh()
     if self.scroll == nil or self.scroll.root == nil then return end
     local overscan = SLOT_SIZE + self.slotGap

@@ -1,4 +1,4 @@
--- Mount one page beside the shared virtualized sidebar.
+-- Show one active content page next to a scrollable sidebar list
 local UI = require("Resources/Shared/ui/components")
 local Layout = require("Resources/Shared/ui/sidebar_layout")
 local List = require("Resources/Shared/ui/sidebar_list")

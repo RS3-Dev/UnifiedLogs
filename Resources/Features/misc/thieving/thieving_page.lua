@@ -1,3 +1,4 @@
+-- Render the Thieving collection log (heists, pickpocketing, and chests)
 local SidebarLayout = require("Resources/Shared/ui/sidebar_layout")
 local SidebarList = require("Resources/Shared/ui/sidebar_list")
 local CollectionDetails = require("Resources/Features/bosses/boss_drops_tab")
@@ -48,6 +49,7 @@ function ThievingPage.new(parent, options)
     return self
 end
 
+-- Switch the active thieving group and rebuild the displayed drops and records
 function ThievingPage:Select(name, preserveScroll)
     self.selected = name
     local scrollY = preserveScroll and self.sidebar and self.sidebar:GetScrollPosition() or 0

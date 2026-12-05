@@ -1,4 +1,4 @@
--- Coordinate services, events, navigation, and active pages
+-- Main plugin controller: manages windows, tabs, settings, hotkeys, and background services
 local UI = require("Resources/Shared/ui/components")
 local LoadingState = require("Resources/Shared/ui/loading_state")
 local FeatureLoader = require("Resources/Lib/feature_loader")
@@ -570,6 +570,7 @@ function App:OnKeyDown(event)
     end
 end
 
+-- Build the quick-navigation panel shown in the plugin's ribbon slot
 function App:CreateContentLayer(parent)
     if self.launcherView ~= nil then self.launcherView:Destroy() end
     self.launcherView = LauncherPanel.new(parent, {
@@ -581,6 +582,7 @@ function App:CreateContentLayer(parent)
     })
 end
 
+-- Build the settings panel shown when the user opens this plugin's settings gear
 function App:CreateSettingsLayer(parent)
     if self.settingsView ~= nil then self.settingsView:Destroy() end
     local function updateSetting(key, transform, viewMethod, filter)

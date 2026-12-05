@@ -1,7 +1,7 @@
 -- Build shared raw UI components
 local UI = {}
 
--- Preserve PrettyUI cursor defaults with one sentinel
+-- Marker value telling PrettyUI buttons to keep the default game cursor
 UI.NO_CURSOR = {}
 
 local IDS_PER_CATEGORY = 235
@@ -11,7 +11,7 @@ local LEAF_CAPACITY = LAST_CATEGORY * IDS_PER_CATEGORY
 local fastHosts = {}
 local cat0Cursors = {}
 
--- Different Lua userdata handles can refer to the same native component in RS3.
+-- Check whether two UI references point to the exact same in-game component
 local function sameComponent(first, second)
     if first == second then return true end
     return first ~= nil and second ~= nil
@@ -26,7 +26,7 @@ local function hostKey(collection)
     return tostring(interfaceID) .. ":" .. tostring(staticID)
 end
 
--- Check once per (interfaceID, staticID) whether direct 4-arg GetComponent resolves dynamic children.
+-- Check once per interface whether direct component lookups work so we can find free IDs faster
 local function verifiedDirectHost(collection, parent)
     local interfaces = ui ~= nil and ui.Interfaces or nil
     if interfaces == nil or interfaces.GetComponent == nil or interfaces.GetInterface == nil then
@@ -59,9 +59,7 @@ local function verifiedDirectHost(collection, parent)
     return ok and state or nil
 end
 
--- Keep structural hosts in category zero so they can contain PrettyUI views,
--- windows, tabs and tooltips. Their managed descendants use automatic allocation.
--- Check the shared static namespace before calling the native constructor.
+-- Pick a free top-level layer ID so our containers never collide with other plugins
 function UI.ContentLayer(parent)
     -- A static client layer may have a static ancestor of its own.
     local collection = parent.categoryID == -1 and parent or (parent.parentStatic or parent)
@@ -138,10 +136,7 @@ function UI.RootLayer(parent)
     return root
 end
 
--- Fast O(1) collision-safe allocation for raw leaf primitives ascending from
--- category 128 through 234 (wrapping to 1..127 only past 25,145 leaves) so
--- Unified Logs avoids PrettyUI's per-component tree walks, preserves creation
--- z-order across category boundaries, and stays isolated from PrettyUI widgets.
+-- Pick a free UI component ID for shapes, text, and icons without conflicting with PrettyUI controls
 function UI.NewComponent(nativeType, parent)
     assert(prettyui ~= nil and type(prettyui.NewComponent) == "function",
         "Unified Logs requires PrettyUI 1.3.0 or newer. Update PrettyUI and reload the plugin.")

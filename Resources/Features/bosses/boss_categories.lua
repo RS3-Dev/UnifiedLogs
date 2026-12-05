@@ -320,7 +320,7 @@ end
 function BossCategories:AllBossDropGroups()
     self:_EnsureCache()
     if self._allBossDropGroups ~= nil then return self._allBossDropGroups end
-    -- Limit aggregate groups to boss-owned logs
+    -- Only include boss drop logs in the "All bosses" combined view
     local targets = {}
     for _, achievement in ipairs(self.achievements) do
         targets[normalizedLogName(achievement.category)] = true

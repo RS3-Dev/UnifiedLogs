@@ -1,4 +1,4 @@
--- Read, cache, and passively track variables via Event.VarTransmit
+-- Read and cache player progress variables, updating them live as the game sends changes
 local GameData = require("Resources/Lib/game_data")
 local ClientConfig = require("Resources/Shared/client_config")
 local FrameBudget = require("Resources/Lib/frame_budget")
@@ -53,7 +53,7 @@ function Progress:_ScheduleLiveNotify()
     end)
 end
 
--- Passively capture VarPlayer / VarBit / VarClient transmissions from the server.
+-- Listen for live game variable updates so collection logs refresh automatically
 function Progress:StartListening()
     if self.listening then return true end
     if Event == nil or Event.VarTransmit == nil or Event.VarTransmit.Subscribe == nil then
@@ -179,7 +179,7 @@ function Progress:GetValue(reference)
     return self.values[reference]
 end
 
--- A bounded viewport worker can resolve a value without queuing another pass.
+-- Read a variable immediately and store it in the cache
 function Progress:ReadValueNow(reference)
     if type(reference) ~= "string" and type(reference) ~= "number" then return nil end
     if reference == "" then return nil end

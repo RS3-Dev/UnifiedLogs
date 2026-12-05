@@ -1,4 +1,4 @@
--- Render stateless framed ledger groups
+-- Draw framed headers and background panels for collection log groups
 local UI = require("Resources/Shared/ui/components")
 local ProgressStyle = require("Resources/Shared/ui/progress_style")
 

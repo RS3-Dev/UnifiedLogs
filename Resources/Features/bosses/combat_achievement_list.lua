@@ -1,4 +1,4 @@
--- Render the combat achievement list
+-- Scrollable list for combat achievements and mysteries that reuses visible rows
 local UI = require("Resources/Shared/ui/components")
 local ProgressStyle = require("Resources/Shared/ui/progress_style")
 local VirtualPool = require("Resources/Shared/ui/virtual_pool")
@@ -13,6 +13,7 @@ local SLOT_TEXT_KEYS = {
 }
 local SLOT_RECT_KEYS = { "background", "wedge", "borderTop", "borderBottom", "borderLeft", "borderRight" }
 
+-- Create one reusable row slot with its background, borders, text fields, and checkmark
 function CombatAchievementList:_CreateSlot()
     local parent = UI.NewComponent(ui.Layer, self.scroll.content)
     parent.clickthrough = true
@@ -59,6 +60,7 @@ function CombatAchievementList:_HideSlot(slot)
     slot.hitbox.clickthrough = true
 end
 
+-- Fill a row slot with either a tier header or an achievement entry
 function CombatAchievementList:_RenderSlot(slot, row)
     slot.root:SetPos(0, row.y)
     slot.root:SetSize(self.rowWidth, row.height)
@@ -182,6 +184,7 @@ local function slotStateKey(row, rowWidth)
     }, "|")
 end
 
+-- Redraw only the rows currently visible in the scroll area
 function CombatAchievementList:Refresh()
     if self.scroll == nil or self.scroll.root == nil then return end
     local overscan = self.rowHeight

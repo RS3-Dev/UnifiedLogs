@@ -1,4 +1,4 @@
--- Debounce hover-triggered background prefetching and cancel cleanly on leave/teardown.
+-- Preload hovered tabs or sidebar entries after a short delay, cancelling if the mouse leaves
 local FrameBudget = require("Resources/Lib/frame_budget")
 
 local HoverPrefetch = {}
@@ -44,6 +44,7 @@ function HoverPrefetch:_StopJob()
     self.activeKey = nil
 end
 
+-- Start a short countdown when the mouse hovers an item before preloading it
 function HoverPrefetch:Hover(key, payload)
     if key == nil then
         self:Leave()
@@ -94,7 +95,7 @@ function HoverPrefetch:Destroy()
     self:Cancel()
 end
 
--- Run a pure-data warm-up list in small frame-budgeted slices across Logic ticks.
+-- Process a list of preload items in small batches across game ticks
 function HoverPrefetch.WarmList(items, stepFn, options)
     options = options or {}
     if type(items) ~= "table" or #items == 0 or type(stepFn) ~= "function" then return nil end
@@ -130,7 +131,7 @@ function HoverPrefetch.WarmList(items, stepFn, options)
     return job
 end
 
--- Warm progress variables and cached objects for collection entries (plus optional extra var refs).
+-- Preload collection progress and item icons for a hovered group
 function HoverPrefetch.WarmEntries(groups, options)
     options = options or {}
     local progress, cache = options.progress, options.objectCache or {}

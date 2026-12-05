@@ -117,7 +117,7 @@ function MysteriesTab:UpdateLoadingOverlay()
     })
 end
 
--- Virtualize mystery rows for both single dig sites and the deferred aggregate view.
+-- Reuse visible rows for both single dig sites and the "All dig sites" view
 function MysteriesTab:Rebuild(preserveScroll)
     local deferred = self.options.deferCollections and self.selected == ALL_SITES
     if self.options.deferCollections and self.options.progress then

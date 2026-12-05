@@ -1,4 +1,4 @@
--- Prepare visible collection entries first, with bounded work for aggregate totals.
+-- Load visible collection items first, then count remaining items in small background batches
 local Entries = require("Resources/Shared/collections/collection_entries")
 local GameData = require("Resources/Lib/game_data")
 local FrameBudget = require("Resources/Lib/frame_budget")
@@ -17,7 +17,7 @@ function Preparer.new(options)
         pending = 0, complete = {}, event = "unifiedlogs_collection_prepare_" .. nextID }, Preparer)
 end
 
--- Share cache, viewport, and account-read policy across item collection pages.
+-- Build a preparer configured for collection log pages using cached item icons and progress
 function Preparer.Collection(options, onChanged, cache)
     local settings, progress = {}, options.progress
     for key, value in pairs(options) do settings[key] = value end
@@ -62,6 +62,7 @@ function Preparer:AddGroup(name, entries)
     return group
 end
 
+-- Prioritize loading the items currently visible on screen
 function Preparer:SetVisibleRows(rows)
     self.visible = {}
     for _, row in ipairs(rows) do
@@ -107,6 +108,7 @@ function Preparer:Start()
     Event.Logic.Subscribe(self.event, function() self:Tick() end)
 end
 
+-- Load a small batch of visible and background items on each game tick
 function Preparer:Tick()
     if not self.running then return end
     if self.options.isVisible and not self.options.isVisible() then return end

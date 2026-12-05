@@ -1,4 +1,4 @@
--- Clear plugin modules before startup
+-- Entry point: clean up any previous reload, start the plugin, and shut down cleanly on unload
 local RUNTIME_KEY = "__unifiedlogs_runtime"
 local previousRuntime = rawget(_G, RUNTIME_KEY)
 if previousRuntime ~= nil then previousRuntime:Shutdown() end
