@@ -1,4 +1,4 @@
--- Reuse native sidebar rows inside PrettyUI's clipped viewport.
+-- Scrollable sidebar list that reuses only the rows currently visible on screen
 local UI = require("Resources/Shared/ui/components")
 local VirtualSidebar = {}
 
@@ -20,7 +20,7 @@ function VirtualSidebar.new(parent, options)
         row.label.rgba = entry.enabled and entry.textColour or 0x8B8882FF
     end
     local function createRow()
-        local row = { root = UI.ContentLayer(view.content), height = view.entryHeight }
+        local row = { root = UI.NewComponent(ui.Layer, view.content), height = view.entryHeight }
         row.root:SetSize(view.content.width, view.entryHeight)
         row.background = UI.Rectangle(row.root, 0, 0, row.root.width, view.entryHeight, 0)
         row.background:MoveToBack()
@@ -33,12 +33,18 @@ function VirtualSidebar.new(parent, options)
         UI.ForwardScrollWheel(row.root, view)
         row.root:Subscribe(ui.Hook.ONMOUSEOVER, function()
             if row.entry and row.entry.enabled then
+                row.hovered = true
                 row.background.rgba = row.entry.selected and row.entry.selectedColour or row.entry.hoverColour
+                if options._onEntryHover then options._onEntryHover(view, row.entry.id) end
             end
             return true
         end)
         row.root:Subscribe(ui.Hook.ONMOUSELEAVE, function()
-            if row.entry then paint(row) end
+            row.hovered = false
+            if row.entry then
+                paint(row)
+                if options._onEntryLeave then options._onEntryLeave(view, row.entry.id) end
+            end
             return true
         end)
         row.root:Subscribe(ui.Hook.ONCLICK, function()
@@ -51,13 +57,16 @@ function VirtualSidebar.new(parent, options)
         local first = math.max(1, math.floor(view.scrollY / view.entryHeight))
         local last = math.min(#view.entries, math.ceil((view.scrollY + view.height) / view.entryHeight) + 1)
         local needed = math.max(0, last - first + 1)
-        if #view.rows < needed then UI.RefreshComponentIDs(view.content) end
         while #view.rows < needed do createRow() end
         for index, row in ipairs(view.rows) do
             local entryIndex = first + index - 1
             local entry = index <= needed and view.entries[entryIndex] or nil
             row.root.hidden = entry == nil
             if entry and row.entry ~= entry then
+                if row.hovered and row.entry ~= nil then
+                    row.hovered = false
+                    if options._onEntryLeave then options._onEntryLeave(view, row.entry.id) end
+                end
                 row.entry = entry
                 row.root:SetPos(0, (entryIndex - 1) * view.entryHeight)
                 row.root.clickthrough = not entry.enabled
@@ -76,6 +85,10 @@ function VirtualSidebar.new(parent, options)
                 row.label.content = entry.label
                 paint(row)
             elseif not entry then
+                if row.hovered and row.entry ~= nil then
+                    row.hovered = false
+                    if options._onEntryLeave then options._onEntryLeave(view, row.entry.id) end
+                end
                 row.entry = nil
             end
         end

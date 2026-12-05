@@ -7,7 +7,7 @@ function CollectorCollectionEntries.IsComplete(value)
     return value == true or type(value) == "number" and value >= 1
 end
 
--- Collect or names
+-- List unique Archaeology collector names in display order
 function CollectorCollectionEntries.CollectorNames(records)
     local names = {}
     local seen = {}

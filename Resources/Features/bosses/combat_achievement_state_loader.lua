@@ -1,12 +1,15 @@
--- Load combat achievement state in bounded client ticks
+-- Read combat achievement completion states in small batches across game ticks
 local CombatAchievementStateLoader = {}
 local Descriptions = require("Resources/Features/bosses/combat_achievement_descriptions")
 local AchievementText = require("Resources/Shared/achievements/achievement_text")
 local ClientConfig = require("Resources/Shared/client_config")
+local FrameBudget = require("Resources/Lib/frame_budget")
 CombatAchievementStateLoader.__index = CombatAchievementStateLoader
 
 local EVENT = "unifiedlogs_combat_achievement_state_load"
 local BATCH_SIZE = 25
+local VIEWPORT_VISIBLE_LIMIT = 16
+local VIEWPORT_BACKGROUND_LIMIT = 16
 local WATCH_EVENT = "unifiedlogs_combat_achievement_state_watch"
 local REFRESH_TICKS = 100
 
@@ -19,7 +22,7 @@ function CombatAchievementStateLoader.new(records, onChanged, options)
     }, CombatAchievementStateLoader)
 end
 
--- The virtualized table supplies its visible rows and overscan buffer.
+-- Prioritize reading the achievements currently visible on screen first
 function CombatAchievementStateLoader:SetVisibleRecords(records)
     self.visibleRecords = records or {}
 end
@@ -51,9 +54,13 @@ function CombatAchievementStateLoader:Refresh()
 
     self.index = 1
     self.readThisPass = {}
+    FrameBudget.Acquire(self)
     Event.Logic.Unsubscribe(EVENT)
     Event.Logic.Subscribe(EVENT, function()
         if self.options.isVisible and not self.options.isVisible() then return end
+        local visibleLimit = self.options.viewport and FrameBudget.Scale(VIEWPORT_VISIBLE_LIMIT, 4) or 0
+        local limit = self.options.viewport and FrameBudget.Scale(VIEWPORT_BACKGROUND_LIMIT, 4) or BATCH_SIZE
+        if self.options.viewport and visibleLimit == 0 and limit == 0 then return end
         local changed, requested = false, {}
         local function enqueue(record)
             if self.readThisPass[record] then return end
@@ -62,12 +69,11 @@ function CombatAchievementStateLoader:Refresh()
         end
         if self.options.viewport then
             for _, record in ipairs(self.visibleRecords) do
-                if #requested >= 8 then break end
+                if #requested >= visibleLimit then break end
                 enqueue(record)
             end
         end
         local background = 0
-        local limit = self.options.viewport and 4 or BATCH_SIZE
         while self.index <= #self.records and background < limit do
             local record = self.records[self.index]
             self.index = self.index + 1
@@ -109,6 +115,7 @@ function CombatAchievementStateLoader:Refresh()
         end
         if self.index > #self.records then
             self.index = nil
+            FrameBudget.Release(self)
             Event.Logic.Unsubscribe(EVENT)
         end
         -- Refresh the view after each batch with the loaded completion states.
@@ -119,6 +126,7 @@ end
 
 -- Stop combat achievement state loader
 function CombatAchievementStateLoader:Shutdown()
+    FrameBudget.Release(self)
     Event.Logic.Unsubscribe(EVENT)
     Event.Logic.Unsubscribe(WATCH_EVENT)
     self.index = nil

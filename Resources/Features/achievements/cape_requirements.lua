@@ -1,49 +1,113 @@
 -- Build completion cape requirements
 local AchievementText = require("Resources/Shared/achievements/achievement_text")
 local ClientConfig = require("Resources/Shared/client_config")
+local FrameBudget = require("Resources/Lib/frame_budget")
 
 local CapeRequirements = {}
 
 local field = ClientConfig.Read
+local SNAPSHOT_VISIBLE_BUDGET = 16
+local SNAPSHOT_BACKGROUND_BUDGET = 24
+local SUMMARY_BATCH_SIZE = 32
+local GRAPH_BUILD_BATCH = 32
+local nextBuilderID = 0
 
 -- Create a requirement snapshot
 function CapeRequirements.NewSnapshot(options)
     local snapshot = {
         summaryNodes = {},
         detailNodes = {},
+        built = {},
+        inFlight = {},
         deferred = options ~= nil,
         states = {}, queue = {}, cursor = 1, visible = {},
+        refreshCursor = nil, refreshSeen = nil,
+        isVisible = options and options.isVisible or nil,
+        onChanged = options and options.onChanged or nil,
     }
     if options then
         local event = "unifiedlogs_cape_progress"
-        function snapshot:Stop() self.running = false; Event.Logic.Unsubscribe(event) end
+        function snapshot:SetCallbacks(isVisible, onChanged)
+            self.isVisible = isVisible
+            self.onChanged = onChanged
+        end
+        function snapshot:Stop()
+            self.running = false
+            self.visible = {}
+            if self.inFlight ~= nil then
+                local active = {}
+                for _, builder in pairs(self.inFlight) do active[#active + 1] = builder end
+                for _, builder in ipairs(active) do builder:Stop() end
+            end
+            FrameBudget.Release(self)
+            Event.Logic.Unsubscribe(event)
+        end
+        function snapshot:Refresh()
+            if #self.queue == 0 then return end
+            self.refreshCursor = 1
+            self.refreshSeen = {}
+            self:Wake()
+        end
         function snapshot:Tick()
-            if options.isVisible and not options.isVisible() then return end
+            if self.isVisible and not self.isVisible() then return end
+            local visibleBudget = FrameBudget.Scale(SNAPSHOT_VISIBLE_BUDGET, 4)
+            local backgroundBudget = FrameBudget.Scale(SNAPSHOT_BACKGROUND_BUDGET, 4)
+            if visibleBudget == 0 and backgroundBudget == 0 then return end
             local changed, read = false, 0
-            local function update(state)
-                if state == nil or state.loaded then return end
-                state.complete, state.loaded = state.read(), true
+            local function update(state, force)
+                if state == nil then return end
+                if not force and state.loaded then return end
+                if force and self.refreshSeen and self.refreshSeen[state] then return end
+                if force and self.refreshSeen then self.refreshSeen[state] = true end
+                local wasLoaded = state.loaded == true
+                local previous = state.complete
+                local complete = state.read()
+                state.complete, state.loaded = complete, true
                 for _, node in ipairs(state.nodes) do
-                    node.complete, node.loaded = state.complete, true
+                    node.complete, node.loaded = complete, true
                 end
-                changed, read = true, read + 1
+                if not wasLoaded or previous ~= complete then changed = true end
+                read = read + 1
             end
             for _, node in ipairs(self.visible) do
-                if read >= 8 then break end
-                update(node.progressState)
+                if read >= visibleBudget then break end
+                local state = node.progressState
+                if state ~= nil then
+                    if not state.loaded then
+                        update(state, false)
+                    elseif self.refreshCursor ~= nil then
+                        update(state, true)
+                    end
+                end
             end
             local background = 0
-            while self.cursor <= #self.queue and background < 4 do
+            while self.cursor <= #self.queue and background < backgroundBudget do
                 local state = self.queue[self.cursor]
                 self.cursor = self.cursor + 1
-                if not state.loaded then update(state); background = background + 1 end
+                if not state.loaded then update(state, false); background = background + 1 end
             end
-            if self.cursor > #self.queue then self:Stop() end
-            if changed and options.onChanged then options.onChanged() end
+            if self.cursor > #self.queue and self.refreshCursor ~= nil then
+                while self.refreshCursor <= #self.queue and background < backgroundBudget do
+                    local state = self.queue[self.refreshCursor]
+                    self.refreshCursor = self.refreshCursor + 1
+                    if not (self.refreshSeen and self.refreshSeen[state]) then
+                        update(state, true)
+                        background = background + 1
+                    end
+                end
+                if self.refreshCursor > #self.queue then
+                    self.refreshCursor = nil
+                    self.refreshSeen = nil
+                end
+            end
+            if self.cursor > #self.queue and self.refreshCursor == nil then self:Stop() end
+            if changed and self.onChanged then self.onChanged() end
         end
         function snapshot:Wake()
             if self.running then return end
+            if self.cursor > #self.queue and self.refreshCursor == nil then return end
             self.running = true
+            FrameBudget.Acquire(self)
             Event.Logic.Subscribe(event, function() self:Tick() end)
         end
     end
@@ -282,7 +346,7 @@ local function progress(root, orderView)
 end
 
 -- Build a cape requirement snapshot
-local function buildGraph(cape, snapshot, details)
+local function buildGraph(cape, snapshot, details, onNodeVisit)
     local source = achievementFromCape(cape)
     if source == nil then return nil end
     local root = { key = achievementKey(source), children = {} }
@@ -306,12 +370,13 @@ local function buildGraph(cape, snapshot, details)
             node.description = AchievementText.Description(achievement)
             node.runeScore = tonumber(field(achievement, "runeScore")) or 0
         end
-        cache[key], path[key] = node, true
+        path[key] = true
         trackNode(snapshot, node, function()
             if details then node.prereqsComplete = field(achievement, "prereqsComplete") end
             return achievementComplete(achievement)
         end)
-        if snapshot and snapshot.onVisit then snapshot.onVisit() end
+        if onNodeVisit then onNodeVisit()
+        elseif snapshot and snapshot.onVisit then snapshot.onVisit() end
         local seen = {}
         for _, family in ipairs({ "requirements", "prereqs" }) do
             local requirements = field(achievement, family)
@@ -323,6 +388,7 @@ local function buildGraph(cape, snapshot, details)
                 end
             end
         end
+        cache[key] = node
         path[key] = nil
         return node
     end
@@ -345,7 +411,7 @@ function CapeRequirements.NewSummaryLoader(capes, orderView, cached)
     local visited = 0
     local snapshot = { summaryNodes = {}, onVisit = function()
         visited = visited + 1
-        if visited >= 16 then visited = 0; coroutine.yield() end
+        if visited >= SUMMARY_BATCH_SIZE then visited = 0; coroutine.yield() end
     end }
     loader.work = coroutine.create(function()
         for _, cape in ipairs(capes) do
@@ -371,10 +437,147 @@ end
 
 -- Build a cape requirement snapshot
 function CapeRequirements.Build(cape, snapshot)
+    local source = achievementFromCape(cape)
+    if source == nil then return nil end
+    if snapshot ~= nil and snapshot.built ~= nil then
+        local cached = snapshot.built[cape]
+        if cached ~= nil and cached.source == source and cached.entries == cape.entries then
+            return cached.data
+        end
+    end
     local root = buildGraph(cape, snapshot, true)
     if root == nil then return nil end
     local complete, total = progress(root)
-    return { cape = cape, root = root, linearRows = CapeRequirements.LinearRows(root), complete = complete, total = total }
+    local data = { cape = cape, root = root, linearRows = CapeRequirements.LinearRows(root), complete = complete, total = total }
+    if snapshot ~= nil and snapshot.built ~= nil then
+        snapshot.built[cape] = { source = source, entries = cape.entries, data = data }
+    end
+    return data
+end
+
+-- Build a cape requirement graph incrementally across client ticks to prevent frame freezes.
+-- Multiple callers (for example a hover prefetch and an explicit view mount) share one in-flight builder.
+function CapeRequirements.BuildAsync(cape, snapshot, callbacks)
+    callbacks = callbacks or {}
+    local source = achievementFromCape(cape)
+    if source == nil then
+        if callbacks.onComplete then callbacks.onComplete(nil) end
+        return nil
+    end
+    if snapshot ~= nil and snapshot.built ~= nil then
+        local cached = snapshot.built[cape]
+        if cached ~= nil and cached.source == source and cached.entries == cape.entries then
+            if callbacks.onComplete then callbacks.onComplete(cached.data) end
+            return nil
+        end
+    end
+    local function attachListener(builder)
+        local listener = { callbacks = callbacks, active = true }
+        builder.listeners[#builder.listeners + 1] = listener
+        if callbacks.onProgress and builder.visited > 0 then
+            callbacks.onProgress(builder.visited)
+        end
+        return {
+            Stop = function()
+                builder:Detach(listener)
+            end,
+        }
+    end
+    if snapshot ~= nil then
+        snapshot.inFlight = snapshot.inFlight or {}
+        local existing = snapshot.inFlight[cape]
+        if existing ~= nil and not existing.stopped and existing.source == source and existing.entries == cape.entries then
+            return attachListener(existing)
+        end
+    end
+    nextBuilderID = nextBuilderID + 1
+    local event = "unifiedlogs_cape_graph_build_" .. tostring(nextBuilderID)
+    local builder = {
+        stopped = false,
+        visited = 0,
+        event = event,
+        source = source,
+        entries = cape.entries,
+        listeners = {},
+    }
+    local batchCount = 0
+    local work = coroutine.create(function()
+        local root = buildGraph(cape, snapshot, true, function()
+            builder.visited = builder.visited + 1
+            batchCount = batchCount + 1
+            local limit = FrameBudget.Scale(GRAPH_BUILD_BATCH, 8)
+            if limit == 0 or batchCount >= limit then
+                batchCount = 0
+                coroutine.yield()
+            end
+        end)
+        if root == nil then return nil end
+        local complete, total = progress(root)
+        local data = {
+            cape = cape,
+            root = root,
+            linearRows = CapeRequirements.LinearRows(root),
+            complete = complete,
+            total = total,
+        }
+        if snapshot ~= nil and snapshot.built ~= nil then
+            snapshot.built[cape] = { source = source, entries = cape.entries, data = data }
+        end
+        return data
+    end)
+    function builder:Stop()
+        if self.stopped then return end
+        self.stopped = true
+        if snapshot ~= nil and snapshot.inFlight ~= nil and snapshot.inFlight[cape] == self then
+            snapshot.inFlight[cape] = nil
+        end
+        FrameBudget.Release(self)
+        Event.Logic.Unsubscribe(event)
+    end
+    function builder:Detach(target)
+        if target == nil or not target.active then return end
+        target.active = false
+        local remaining = false
+        for _, item in ipairs(self.listeners) do
+            if item.active then remaining = true; break end
+        end
+        if not remaining then self:Stop() end
+    end
+    if snapshot ~= nil then snapshot.inFlight[cape] = builder end
+    local handle = attachListener(builder)
+    FrameBudget.Acquire(builder)
+    Event.Logic.Subscribe(event, function()
+        if builder.stopped then return end
+        local visible = false
+        for _, item in ipairs(builder.listeners) do
+            if item.active and (item.callbacks.isVisible == nil or item.callbacks.isVisible()) then
+                visible = true
+                break
+            end
+        end
+        if not visible then return end
+        local ok, result = coroutine.resume(work)
+        if not ok then
+            local listeners = builder.listeners
+            builder:Stop()
+            for _, item in ipairs(listeners) do
+                if item.active and item.callbacks.onError then item.callbacks.onError(result) end
+            end
+            return
+        end
+        if coroutine.status(work) == "dead" then
+            local listeners = builder.listeners
+            builder:Stop()
+            for _, item in ipairs(listeners) do
+                if item.active and item.callbacks.onComplete then item.callbacks.onComplete(result) end
+            end
+        else
+            for _, item in ipairs(builder.listeners) do
+                if item.active and item.callbacks.onProgress then item.callbacks.onProgress(builder.visited) end
+            end
+        end
+    end)
+    return handle
 end
 
 -- Select visible requirement rows

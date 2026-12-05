@@ -29,12 +29,12 @@ local STATUS_FILTERS = {
     { label = "Incomplete", id = Settings.STATUS_INCOMPLETE, order = 2 },
 }
 
+local function measureFontWidth(font, text) return font:GetStringWidth(text, false) end
+
 -- Measure wrapped text width
 local function measuredWidth(font, value)
     if font ~= nil and font.GetStringWidth ~= nil then
-        local ok, width = pcall(
-            function() return font:GetStringWidth(tostring(value or ""), false) end
-        )
+        local ok, width = pcall(measureFontWidth, font, tostring(value or ""))
         if ok and type(width) == "number" then return width end
     end
     return #tostring(value or "") * 7
@@ -61,17 +61,36 @@ local function wrappedLines(value, font, width, maxLines)
     return lines
 end
 
--- Calculate achievement row dimensions
-local function rowMetrics(achievement, rowWidth)
-    local nameFont = config ~= nil and config.Font ~= nil and config.Font.MUSEO_SANS_13PT_BOLD
-        or nil
-    local bodyFont = config ~= nil and config.Font ~= nil and config.Font.MUSEO_SANS_13PT_REGULAR
-        or nil
+local metricsCache = setmetatable({}, { __mode = "k" })
+
+-- Calculate achievement row dimensions, reusing wrapped lines when text and width match
+local function rowMetrics(achievement, rowWidth, nameFont, bodyFont)
+    local cached = metricsCache[achievement]
+    if
+        cached ~= nil
+        and cached.width == rowWidth
+        and cached.name == achievement.name
+        and cached.description == achievement.description
+        and cached.nameFont == nameFont
+        and cached.bodyFont == bodyFont
+    then
+        return cached.height, cached.nameLines, cached.descriptionLines
+    end
     local nameLines = wrappedLines(achievement.name, nameFont, NAME_WIDTH - 20, 2)
     local descriptionLines =
         wrappedLines(achievement.description, bodyFont, math.max(40, rowWidth - NAME_WIDTH - 40), 3)
     local lines = math.max(#nameLines, #descriptionLines)
     local height = math.max(MIN_ROW_HEIGHT, VERTICAL_PADDING + lines * LINE_HEIGHT)
+    metricsCache[achievement] = {
+        width = rowWidth,
+        name = achievement.name,
+        description = achievement.description,
+        nameFont = nameFont,
+        bodyFont = bodyFont,
+        height = height,
+        nameLines = nameLines,
+        descriptionLines = descriptionLines,
+    }
     return height, nameLines, descriptionLines
 end
 
@@ -205,6 +224,10 @@ function CombatAchievementsTab:Rebuild(preserveScroll)
         if achievement.complete == true then group.complete = group.complete + 1 end
     end
 
+    local nameFont = config ~= nil and config.Font ~= nil and config.Font.MUSEO_SANS_13PT_BOLD
+        or nil
+    local bodyFont = config ~= nil and config.Font ~= nil and config.Font.MUSEO_SANS_13PT_REGULAR
+        or nil
     local rows = {}
     local y = 0
     for groupIndex, group in ipairs(groups) do
@@ -225,7 +248,8 @@ function CombatAchievementsTab:Rebuild(preserveScroll)
         y = y + ProgressStyle.GROUP_HEIGHT
         if not collapsed then
             for rowIndex, achievement in ipairs(group.achievements) do
-                local height, nameLines, descriptionLines = rowMetrics(achievement, rowWidth)
+                local height, nameLines, descriptionLines =
+                    rowMetrics(achievement, rowWidth, nameFont, bodyFont)
                 rows[#rows + 1] = {
                     kind = "achievement",
                     achievement = achievement,

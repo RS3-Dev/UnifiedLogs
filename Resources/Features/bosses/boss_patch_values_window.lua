@@ -1,4 +1,4 @@
--- Display the OTA boss values currently persisted by the plugin
+-- Display the OTA boss values currently cached by the plugin
 local UI = require("Resources/Shared/ui/components")
 
 local BossPatchValuesWindow = {}
@@ -124,9 +124,9 @@ local function linesFor(snapshot)
     end
     add("")
     if snapshot.text == nil or snapshot.text == "" then
-        add("No OTA values are currently stored.")
+        add("No OTA values are currently cached.")
     elseif snapshot.values == nil then
-        add("The stored OTA payload could not be decoded.", 0, "error")
+        add("The cached OTA payload could not be decoded.", 0, "error")
         add(tostring(snapshot.error or "Unknown decoding error"), 0, "error")
         add("")
         add(snapshot.text)
@@ -143,7 +143,7 @@ local function linesFor(snapshot)
                 empty = false
             end
         end
-        if empty then add("The stored patch is empty, so only bundled data is used.") end
+        if empty then add("The cached patch is empty, so only bundled data is used.") end
     end
     return lines
 end
@@ -163,7 +163,7 @@ function BossPatchValuesWindow.new(parent, snapshot, onClose)
     local window
     window = prettyui.Window.new(parent, {
         categoryID = "auto",
-        title = "Stored OTA Values",
+        title = "Cached OTA Values",
         x = -380,
         y = -260,
         xAnchor = 0.5,

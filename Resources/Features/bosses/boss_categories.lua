@@ -87,6 +87,8 @@ local function matchesTargets(groupName, targets)
     return false
 end
 
+local extendVersion = 0
+
 -- Add patched aliases, replacing bundled ones, and drops-only logs
 function BossCategories.Extend(aliases, dropOnly)
     for from, to in pairs(aliases) do
@@ -95,6 +97,7 @@ function BossCategories.Extend(aliases, dropOnly)
     for _, name in ipairs(dropOnly) do
         DROP_ONLY_CATEGORIES[normalizedLogName(name)] = true
     end
+    extendVersion = extendVersion + 1
 end
 
 function BossCategories.new(achievements, dropLogs, bossRecords, bossKillCounts)
@@ -106,8 +109,23 @@ function BossCategories.new(achievements, dropLogs, bossRecords, bossKillCounts)
     }, BossCategories)
 end
 
+function BossCategories:_EnsureCache()
+    local count = #self.achievements
+    if self._cacheVersion == extendVersion and self._cacheAchievementCount == count then
+        return
+    end
+    self._cacheVersion = extendVersion
+    self._cacheAchievementCount = count
+    self._orderedCategories = nil
+    self._categoryByID = nil
+    self._matchingDropGroups = {}
+    self._allBossDropGroups = nil
+end
+
 -- Build the ordered boss categories
 function BossCategories:OrderedCategories()
+    self:_EnsureCache()
+    if self._orderedCategories ~= nil then return self._orderedCategories end
     local byID, achievementTargets = {}, {}
     for _, achievement in ipairs(self.achievements) do
         achievementTargets[normalizedLogName(achievement.category)] = true
@@ -152,6 +170,8 @@ function BossCategories:OrderedCategories()
         entries[#entries + 1] = category
     end
     table.sort(entries, function(left, right) return lower(left.name) < lower(right.name) end)
+    self._orderedCategories = entries
+    self._categoryByID = byID
     return entries
 end
 
@@ -232,9 +252,9 @@ end
 function BossCategories:CategoryName(categoryID)
     categoryID = self:PageCategoryID(categoryID)
     if categoryID == ALL_CATEGORIES_ID then return "All" end
-    for _, category in ipairs(self:OrderedCategories()) do
-        if category.id == categoryID then return category.name end
-    end
+    self:OrderedCategories()
+    local category = self._categoryByID and self._categoryByID[categoryID] or nil
+    if category ~= nil then return category.name end
     return "Select a category"
 end
 
@@ -269,6 +289,10 @@ end
 
 -- Find collection groups for a boss
 function BossCategories:MatchingDropGroups(categoryID, categoryName)
+    self:_EnsureCache()
+    local cacheKey = tostring(categoryID) .. "|" .. tostring(categoryName)
+    local cached = self._matchingDropGroups[cacheKey]
+    if cached ~= nil then return cached end
     local targets = { [normalizedLogName(categoryName)] = true }
     for _, achievement in ipairs(self.achievements) do
         if self:MatchesCategory(achievement, categoryID) then
@@ -288,12 +312,15 @@ function BossCategories:MatchingDropGroups(categoryID, categoryName)
         end
     end
     table.sort(groups, function(left, right) return lower(left.name) < lower(right.name) end)
+    self._matchingDropGroups[cacheKey] = groups
     return groups
 end
 
 -- Build all boss collection groups
 function BossCategories:AllBossDropGroups()
-    -- Limit aggregate groups to boss-owned logs
+    self:_EnsureCache()
+    if self._allBossDropGroups ~= nil then return self._allBossDropGroups end
+    -- Only include boss drop logs in the "All bosses" combined view
     local targets = {}
     for _, achievement in ipairs(self.achievements) do
         targets[normalizedLogName(achievement.category)] = true
@@ -318,6 +345,7 @@ function BossCategories:AllBossDropGroups()
         end
     end
     table.sort(groups, function(left, right) return lower(left.name) < lower(right.name) end)
+    self._allBossDropGroups = groups
     return groups
 end
 

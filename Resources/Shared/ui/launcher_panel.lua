@@ -1,394 +1,272 @@
--- Render the launcher panel
+-- Render the quick-navigation ribbon panel
 local UI = require("Resources/Shared/ui/components")
-local DateTimeFormat = require("Resources/Lib/date_time_format")
-local Settings = require("Resources/Lib/settings")
+local SkillIcons = require("Resources/Shared/skills/skill_icons")
 
 local LauncherPanel = {}
 LauncherPanel.__index = LauncherPanel
 
-local BUTTON_WIDTH = 280
-local CONTENT_HEIGHT = 548
-local OTA_CONTROLS_HEIGHT = 80
-local GOLD = 0xF2C66DFF
-local TEXT = 0xD7C9ADFF
-local MUTED = 0x928776FF
+local MAX_PANEL_WIDTH = 340
+local TWO_COLUMN_MIN_WIDTH = 256
+local SYMMETRIC_ONE_COL_MIN_WIDTH = 184
+local PANEL_PADDING = 8
+local TWO_COL_CARD_HEIGHT, TWO_COL_CARD_GAP = 56, 8
+local ONE_COL_CARD_HEIGHT, ONE_COL_CARD_GAP = 36, 6
+local RESIZE_EVENT = "unifiedlogs_launcher_resize"
+local GOLD, DIVIDER = 0xF2C66DFF, 0x574936FF
 
--- Create a settings group header
-local function groupHeader(parent, x, y, width, text)
-    UI.Rectangle(parent, x, y, width, 28, 0x2A231BFF)
-    UI.Rectangle(parent, x, y + 27, width, 1, 0x574936FF)
-    UI.Text(parent, text, x + 10, y, width - 20, 28, {
-        font = id.Font.MUSEO_SANS_13PT_BOLD,
-        colour = GOLD,
-    })
+LauncherPanel.SECTIONS = {
+    { id = "bosses", label = "PVM", iconSkill = 18 },
+    { id = "xp", label = "Skilling", iconSprite = "RS3_ICON_MENU_RUNEMETRICS_METRICS_0", iconSkill = 8 },
+    {
+        id = "achievements", label = "Achievements",
+        iconSprite = "RAND_SPEEDRUN_STAR_GOLD_0", iconFallbackSprite = "RS3_ICON_WARDROBE_CAPE_24PX_2",
+        preferAchievements = true,
+    },
+    {
+        id = "quests", sectionID = "achievements", achievementTab = "quests",
+        label = "Quests", iconSprite = "RS3_ICON_QUEST_LIST",
+    },
+    { id = "archaeology", label = "Archaeology", iconSkill = 27 },
+    {
+        id = "clues", label = "Clues",
+        iconSprite = "RS3_ICON_WEALTH_EVALUATOR", iconFallbackSprite = "TRH_ICON_SEARCH_QUERY_0",
+    },
+    { id = "minigames", label = "Minigames", iconSprite = "RS3_ICON_MENU_COMMUNITY", iconSkill = 24 },
+    { id = "misc", label = "Misc", iconSkill = 19 },
+}
+
+local function namedSprite(name)
+    if name == nil or id == nil or id.Sprite == nil then return nil end
+    local ok, value = pcall(function() return id.Sprite[name] end)
+    return ok and tonumber(value) or nil
 end
 
--- Create the open keybind row
-local function keybindRow(parent, x, y, width, binding, onChange)
-    local labelWidth = 92
-    prettyui.Text.new(parent, {
-        categoryID = "auto",
-        text = "Open keybind",
-        x = x,
-        y = y,
-        width = labelWidth - 8,
-        height = 30,
-        font = id.Font.MUSEO_SANS_11PT_REGULAR,
-        colour = TEXT,
-    })
-
-    return prettyui.KeybindField.new(parent, {
-        categoryID = "auto",
-        x = x + labelWidth,
-        y = y,
-        width = width - labelWidth,
-        height = 30,
-        value = binding,
-        defaultValue = Settings.DEFAULT_OPEN_LOGS_HOTKEY,
-        onChange = function(_, value) onChange(value) end,
-    })
+local function resolveSprite(spec)
+    local spriteID = namedSprite(spec.iconSprite) or namedSprite(spec.iconFallbackSprite)
+    if spriteID ~= nil then return spriteID end
+    if spec.iconSkill ~= nil then return SkillIcons.SpriteID(spec.iconSkill) end
+    return nil
 end
 
--- Get the settings font
-local function settingFont(control)
-    for _, item in ipairs(control.items or {}) do
-        item.label.font = id.Font.MUSEO_SANS_13PT_REGULAR
-    end
-    return control
+local function readPlayerName()
+    if Player == nil or Player.GetEntity == nil then return nil end
+    local ok, entity = pcall(Player.GetEntity)
+    if not ok or entity == nil then return nil end
+    local nameOk, name = pcall(function() return entity.displayName end)
+    if nameOk and type(name) == "string" and name ~= "" then return string.upper(name) end
+    return nil
 end
 
--- Create a checkbox setting
-local function checkboxSetting(parent, spec)
-    return settingFont(prettyui.CheckboxButton.new(parent, {
-        {
-            text = spec.text,
-            value = spec.value,
-            tooltip = spec.tooltip,
-        },
-    }, {
-        x = spec.x,
-        y = spec.y,
-        width = spec.width,
-        selectedValues = spec.selected and { spec.value } or {},
-        colour = TEXT,
-        selectionCursor = false,
-        onChange = function(control) spec.onChange(control:IsSelected(spec.value)) end,
-    }))
-end
-
--- Create a radio setting
-local function radioSetting(parent, spec)
-    return settingFont(prettyui.RadioButton.new(parent, spec.choices, {
-        x = spec.x,
-        y = spec.y,
-        width = spec.width,
-        inline = true,
-        selectedValue = spec.selectedValue,
-        colour = TEXT,
-        selectionCursor = false,
-        onChange = function(_, value) spec.onChange(value) end,
-    }))
+local function cardMatches(spec, sectionID, achievementTab)
+    local target = spec.sectionID or spec.id
+    if sectionID ~= target then return false end
+    if spec.achievementTab ~= nil then return achievementTab == spec.achievementTab end
+    if spec.preferAchievements then return achievementTab ~= "quests" end
+    return true
 end
 
 function LauncherPanel.new(parent, options)
-    local self = setmetatable({}, LauncherPanel)
-    self.options = options or {}
+    local self = setmetatable({
+        options = options or {},
+        cards = {},
+        cardsByID = {},
+        columns = 2,
+        logsVisible = (options and options.logsVisible) == true,
+        activeSection = options and options.activeSection or nil,
+        achievementTab = options and options.achievementTab or nil,
+    }, LauncherPanel)
     self.host = UI.RootLayer(parent)
+    local initWidth = math.max(1, tonumber(parent.width) or 280)
+    local initHeight = math.max(1, tonumber(parent.height) or 420)
+    self.lastHostWidth, self.lastHostHeight = initWidth, initHeight
     self.root = prettyui.SimpleView.new(self.host, {
-        categoryID = "auto",
-        width = parent.width,
-        height = parent.height,
-        contentHeight = CONTENT_HEIGHT
-            + (self.options.showOTAControls == true and OTA_CONTROLS_HEIGHT or 0),
-        scrollable = true,
-        scrollStep = 32,
+        categoryID = "auto", width = initWidth, height = initHeight,
+        contentHeight = 360, scrollable = true, scrollStep = 32,
     })
-
     local content = self.root.content
-    -- Centre the panel inside the scrollbar-free viewport
-    local width = math.min(BUTTON_WIDTH, math.max(1, content.width - 24))
-    local x = math.max(12, math.floor((content.width - width) / 2))
-    self:BuildOpenControls(content, x, width)
-    self:BuildBossSettings(content, x, width)
-    self:BuildQuestSettings(content, x, width)
-    self:BuildAchievementSettings(content, x, width)
-    self:BuildXPSettings(content, x, width)
-    self:BuildDateTimeSettings(content, x, width)
-    groupHeader(content, x, 477, width, "DISPLAY")
-    self.greenLogToggle = checkboxSetting(content, {
-        x = x + 10, y = 512, width = width - 20,
-        text = "Enable green log", value = "green_log",
-        tooltip = "Highlight completed collection sections and sidebar entries in green",
-        selected = self.options.enableGreenLog == true,
-        onChange = function(enabled)
-            if self.options.onEnableGreenLogChange ~= nil then self.options.onEnableGreenLogChange(enabled) end
-        end,
+    local opts = self.options
+
+    -- Player / title header and top Open/Close Logs button
+    self.headerTitle = UI.Text(content, "UNIFIED LOGS", 8, 8, 120, 24, {
+        font = id.Font.MUSEO_SANS_15PT_BOLD or id.Font.MUSEO_SANS_13PT_BOLD,
+        colour = GOLD, alignHorizontal = ui.AlignMode.CENTRE,
     })
-    -- OTA controls need the optional HTTP permission
-    if self.options.showOTAControls == true then self:BuildOTAControls(content, x, width) end
+    self.openButton = prettyui.SimpleButton.new(content,
+        self.logsVisible and "Close Logs" or "Open Logs", opts.onToggleLogs,
+        { categoryID = "auto", x = 8, y = 36, width = 160, height = 32, hoverCursor = UI.NO_CURSOR })
+    self.openButton:SetActive(self.logsVisible)
+    UI.ForwardScrollWheel(self.openButton.root, self.root)
+    self.headerDivider = UI.Rectangle(content, 8, 76, 160, 1, DIVIDER)
+
+    -- Quick-navigation buttons
+    for _, spec in ipairs(LauncherPanel.SECTIONS) do
+        local action = function()
+            if type(opts.onOpenSection) ~= "function" then return end
+            local subOptions
+            if spec.achievementTab ~= nil then
+                subOptions = { achievementTab = spec.achievementTab }
+            elseif spec.preferAchievements then
+                subOptions = { preferAchievements = true }
+            end
+            opts.onOpenSection(spec.sectionID or spec.id, subOptions)
+        end
+        local button = prettyui.SimpleButton.new(content, "", action, {
+            categoryID = "auto",
+            x = 8, y = 86, width = 120, height = TWO_COL_CARD_HEIGHT,
+            active = false, toggleable = false, hoverCursor = UI.NO_CURSOR,
+        })
+        local root = button.root
+        local spriteID = resolveSprite(spec)
+        local icon
+        if spriteID ~= nil then
+            icon = UI.NewComponent(ui.Sprite, root)
+            icon:SetPos(12, 6)
+            icon:SetSize(24, 24)
+            icon.spriteID = spriteID
+            icon.clickthrough = true
+        end
+        local title = UI.Text(root, spec.label, 6, 0, 108, TWO_COL_CARD_HEIGHT, {
+            font = id.Font.MUSEO_SANS_13PT_BOLD, colour = GOLD,
+            alignHorizontal = ui.AlignMode.CENTRE, alignVertical = ui.AlignMode.CENTRE,
+        })
+        UI.ForwardScrollWheel(root, self.root)
+
+        local card = {
+            id = spec.id, spec = spec, button = button, root = root,
+            title = title, icon = icon, action = action,
+        }
+        self.cards[#self.cards + 1] = card
+        self.cardsByID[spec.id] = card
+    end
+
+    if ui ~= nil and ui.Hook ~= nil and ui.Hook.ONRESIZE ~= nil and self.host.Subscribe ~= nil then
+        self.host:Subscribe(ui.Hook.ONRESIZE, RESIZE_EVENT, function() self:OnResize() end)
+    end
+
+    self:Layout()
+    self:RefreshStats()
+    self:RefreshCards()
     return self
 end
 
-function LauncherPanel:BuildOTAControls(content, x, width)
-    self.checkUpdateButton = prettyui.SimpleButton.new(
-        content,
-        "Check for updates",
-        function()
-            if type(self.options.onCheckForUpdate) == "function" then
-                self.options.onCheckForUpdate()
-            end
-        end,
-        { x = x, y = 546, width = width, height = 32 }
-    )
-    self.showOTAValuesButton = prettyui.SimpleButton.new(
-        content,
-        "Show OTA values",
-        function()
-            if type(self.options.onShowOTAValues) == "function" then
-                self.options.onShowOTAValues()
-            end
-        end,
-        { x = x, y = 584, width = width, height = 32 }
-    )
-end
+-- Reflow header, Open Logs button, and 1- or 2-column quick-nav buttons for the current width.
+function LauncherPanel:Layout()
+    if self.root == nil or self.root.content == nil then return end
+    local contentWidth = math.max(100, tonumber(self.root.content.width) or 100)
+    local availWidth = math.max(96, contentWidth - PANEL_PADDING * 2)
+    local width = math.min(MAX_PANEL_WIDTH, availWidth)
+    local x = math.max(PANEL_PADDING, math.floor((contentWidth - width) / 2))
 
-function LauncherPanel:BuildOpenControls(content, x, width)
-    self.openButton = prettyui.SimpleButton.new(
-        content,
-        self.options.logsVisible == true and "Close Logs" or "Open Logs",
-        self.options.onToggleLogs,
-        {
-            x = x,
-            y = 16,
-            width = width,
-            height = 32,
-            hoverCursor = UI.NO_CURSOR,
-        }
-    )
-    self.openButton:SetActive(self.options.logsVisible == true)
-    local binding = self.options.openLogsHotkey or {}
-    self.openLogsHotkey = keybindRow(content, x, 54, width, binding, function(value)
-        if type(self.options.onOpenLogsHotkeyChange) == "function" then
-            self.options.onOpenLogsHotkeyChange(value)
+    self.headerTitle:SetPos(x, 8)
+    self.headerTitle:SetSize(width, 24)
+    self.openButton.root:SetPos(x, 36)
+    self.openButton.root:SetSize(width, 32)
+    self.headerDivider:SetPos(x, 76)
+    self.headerDivider:SetSize(width, 1)
+
+    local columns = width >= TWO_COLUMN_MIN_WIDTH and 2 or 1
+    self.columns = columns
+    local cardGap = columns == 2 and TWO_COL_CARD_GAP or ONE_COL_CARD_GAP
+    local cardHeight = columns == 2 and TWO_COL_CARD_HEIGHT or ONE_COL_CARD_HEIGHT
+    local cardWidth = columns == 2 and math.floor((width - cardGap) / 2) or width
+    local gridY = 86
+
+    for index, card in ipairs(self.cards) do
+        local col = (index - 1) % columns
+        local row = math.floor((index - 1) / columns)
+        local cardX = x + col * (cardWidth + cardGap)
+        local cardY = gridY + row * (cardHeight + cardGap)
+        card.root:SetPos(cardX, cardY)
+        card.root:SetSize(cardWidth, cardHeight)
+
+        if columns == 2 then
+            if card.icon ~= nil then
+                card.icon:SetPos(math.floor((cardWidth - 24) / 2), 7)
+                card.icon:SetSize(24, 24)
+                card.title:SetPos(6, 33)
+                card.title:SetSize(math.max(1, cardWidth - 12), 18)
+            else
+                card.title:SetPos(6, 0)
+                card.title:SetSize(math.max(1, cardWidth - 12), cardHeight)
+            end
+            card.title.alignHorizontal = ui.AlignMode.CENTRE
+        else
+            local textX, textW
+            if card.icon ~= nil then
+                card.icon:SetPos(12, math.floor((cardHeight - 24) / 2))
+                card.icon:SetSize(24, 24)
+                if cardWidth >= SYMMETRIC_ONE_COL_MIN_WIDTH then
+                    textX, textW = 38, math.max(1, cardWidth - 76)
+                else
+                    textX, textW = 38, math.max(1, cardWidth - 46)
+                end
+            else
+                textX, textW = 8, math.max(1, cardWidth - 16)
+            end
+            card.title:SetPos(textX, 0)
+            card.title:SetSize(textW, cardHeight)
+            card.title.alignHorizontal = ui.AlignMode.CENTRE
         end
-    end)
+    end
+
+    local rows = math.ceil(#self.cards / columns)
+    local gridBottom = gridY + rows * cardHeight + math.max(0, rows - 1) * cardGap
+    self.root:SetContentHeight(gridBottom + 12)
 end
 
-function LauncherPanel:BuildBossSettings(content, x, width)
-    groupHeader(content, x, 94, width, "BOSS LOGS")
-    self.personalBestsToggle = checkboxSetting(content, {
-        x = x + 10,
-        y = 129,
-        width = width - 20,
-        text = "Show personal bests",
-        value = "personal_bests",
-        tooltip = "Show personal-best tables above boss collection logs",
-        selected = self.options.showPersonalBests ~= false,
-        onChange = function(selected)
-            if type(self.options.onShowPersonalBestsChange) == "function" then
-                self.options.onShowPersonalBestsChange(selected)
-            end
-        end,
-    })
+function LauncherPanel:OnResize()
+    if self.root == nil or self.host == nil then return end
+    local width = tonumber(self.host.width)
+    local height = tonumber(self.host.height)
+    if width == nil or height == nil or width <= 0 or height <= 0 then return end
+    if width == self.lastHostWidth and height == self.lastHostHeight then return end
+    self.lastHostWidth, self.lastHostHeight = width, height
+    if self.root.SetSize ~= nil then
+        self.root:SetSize(width, height)
+    elseif self.root.root ~= nil then
+        self.root.root:SetSize(width, height)
+        if self.root.Refresh ~= nil then self.root:Refresh() end
+    end
+    self:Layout()
 end
 
-function LauncherPanel:BuildQuestSettings(content, x, width)
-    groupHeader(content, x, 159, width, "QUEST LOGS")
-    self.questCumulativeToggle = checkboxSetting(content, {
-        x = x + 10,
-        y = 194,
-        width = width - 20,
-        text = "Cumulative minimum levels",
-        value = "minimum_requirements",
-        tooltip = "Include the highest skill requirements from every prerequisite quest; when off, show only the selected quest's own requirements",
-        selected = self.options.questUseCumulativeRequirements ~= false,
-        onChange = function(selected)
-            if type(self.options.onQuestUseCumulativeRequirementsChange) == "function" then
-                self.options.onQuestUseCumulativeRequirementsChange(selected)
-            end
-        end,
-    })
-    UI.Text(content, "ORDER", x + 10, 222, 44, 22, {
-        font = id.Font.MUSEO_SANS_11PT_REGULAR,
-        colour = MUTED,
-        alignVertical = ui.AlignMode.CENTRE,
-    })
-    self.questOrderToggle = radioSetting(content, {
-        x = x + 58,
-        y = 222,
-        width = width - 68,
-        choices = {
-            {
-                text = "Linear",
-                value = "linear",
-                tooltip = "Deduplicate prerequisites into an order that can be completed from top to bottom",
-            },
-            {
-                text = "Tree",
-                value = "tree",
-                tooltip = "Show the full prerequisite tree, including repeated quests in separate branches",
-            },
-        },
-        selectedValue = self.options.questOrderView == "tree" and "tree" or "linear",
-        onChange = function(value)
-            if type(self.options.onQuestOrderViewChange) == "function" then
-                self.options.onQuestOrderViewChange(value == "tree" and "tree" or "linear")
-            end
-        end,
-    })
+function LauncherPanel:RefreshStats()
+    if self.headerTitle == nil then return end
+    self.headerTitle.content = readPlayerName() or "UNIFIED LOGS"
 end
 
-function LauncherPanel:BuildAchievementSettings(content, x, width)
-    groupHeader(content, x, 252, width, "ACHIEVEMENTS")
-    UI.Text(content, "ORDER", x + 10, 287, 44, 22, {
-        font = id.Font.MUSEO_SANS_11PT_REGULAR,
-        colour = MUTED,
-        alignVertical = ui.AlignMode.CENTRE,
-    })
-    self.achievementOrderToggle = radioSetting(content, {
-        x = x + 58,
-        y = 287,
-        width = width - 68,
-        choices = {
-            {
-                text = "Linear",
-                value = "linear",
-                tooltip = "Deduplicate the full descendant lineage into dependency order",
-            },
-            {
-                text = "Tree",
-                value = "tree",
-                tooltip = "Preserve the full descendant hierarchy, including shared requirements in each branch",
-            },
-        },
-        selectedValue = self.options.achievementOrderView == "tree" and "tree" or "linear",
-        onChange = function(value)
-            if type(self.options.onAchievementOrderViewChange) == "function" then
-                self.options.onAchievementOrderViewChange(value == "tree" and "tree" or "linear")
-            end
-        end,
-    })
+function LauncherPanel:RefreshCards()
+    for _, card in ipairs(self.cards) do
+        local active = self.logsVisible and cardMatches(card.spec, self.activeSection, self.achievementTab)
+        card.button:SetActive(active)
+    end
 end
 
-function LauncherPanel:BuildXPSettings(content, x, width)
-    groupHeader(content, x, 317, width, "XP LOGS")
-    self.xpLogsToggle = checkboxSetting(content, {
-        x = x + 10,
-        y = 352,
-        width = width - 20,
-        text = "Enable XP Logs",
-        value = "xp_logs",
-        tooltip = "Record XP gains and show the XP section",
-        selected = self.options.enableXPLogs == true,
-        onChange = function(selected)
-            if type(self.options.onEnableXPLogsChange) == "function" then
-                self.options.onEnableXPLogsChange(selected)
-            end
-        end,
-    })
-end
-
-function LauncherPanel:BuildDateTimeSettings(content, x, width)
-    groupHeader(content, x, 382, width, "DATE & TIME")
-    UI.Text(content, "DATE", x + 10, 417, 44, 22, {
-        font = id.Font.MUSEO_SANS_11PT_REGULAR,
-        colour = MUTED,
-        alignVertical = ui.AlignMode.CENTRE,
-    })
-    self.dateFormatToggle = radioSetting(content, {
-        x = x + 58,
-        y = 417,
-        width = width - 68,
-        choices = {
-            {
-                text = "US",
-                value = DateTimeFormat.US,
-                tooltip = "Month/day/year dates with a Sunday-first calendar",
-            },
-            {
-                text = "EU",
-                value = DateTimeFormat.EUROPEAN,
-                tooltip = "Day/month/year dates with a Monday-first calendar",
-            },
-        },
-        selectedValue = DateTimeFormat.NormalizeDate(self.options.dateFormat),
-        onChange = function(value)
-            if type(self.options.onDateFormatChange) == "function" then
-                self.options.onDateFormatChange(DateTimeFormat.NormalizeDate(value))
-            end
-        end,
-    })
-    UI.Text(content, "CLOCK", x + 10, 445, 44, 22, {
-        font = id.Font.MUSEO_SANS_11PT_REGULAR,
-        colour = MUTED,
-        alignVertical = ui.AlignMode.CENTRE,
-    })
-    self.timeFormatToggle = radioSetting(content, {
-        x = x + 58,
-        y = 445,
-        width = width - 68,
-        choices = {
-            {
-                text = "12-hour",
-                value = DateTimeFormat.HOUR_12,
-                tooltip = "Use a 12-hour clock with AM/PM",
-            },
-            {
-                text = "24-hour",
-                value = DateTimeFormat.HOUR_24,
-                tooltip = "Use a 24-hour clock",
-            },
-        },
-        selectedValue = DateTimeFormat.NormalizeTime(self.options.timeFormat),
-        onChange = function(value)
-            if type(self.options.onTimeFormatChange) == "function" then
-                self.options.onTimeFormatChange(DateTimeFormat.NormalizeTime(value))
-            end
-        end,
-    })
+function LauncherPanel:SetActiveSection(sectionID, achievementTab)
+    self.activeSection = sectionID
+    self.achievementTab = achievementTab
+    self:RefreshCards()
 end
 
 function LauncherPanel:SetLogsVisible(visible)
-    if self.openButton == nil then return end
-    self.openButton:SetActive(visible == true)
-    self.openButton.content.content = visible == true and "Close Logs" or "Open Logs"
+    self.logsVisible = visible == true
+    if self.openButton ~= nil then
+        self.openButton:SetActive(self.logsVisible)
+        self.openButton.content.content = self.logsVisible and "Close Logs" or "Open Logs"
+    end
+    self:RefreshCards()
 end
 
 function LauncherPanel:Destroy()
-    for _, control in ipairs({
-        self.openButton,
-        self.openLogsHotkey,
-        self.personalBestsToggle,
-        self.questCumulativeToggle,
-        self.questOrderToggle,
-        self.achievementOrderToggle,
-        self.xpLogsToggle,
-        self.dateFormatToggle,
-        self.timeFormatToggle,
-        self.greenLogToggle,
-        self.checkUpdateButton,
-        self.showOTAValuesButton,
-    }) do
-        if control ~= nil and control.Destroy ~= nil then control:Destroy() end
+    for _, card in ipairs(self.cards) do
+        if card.button ~= nil then card.button:Destroy(); card.button = nil end
+        card.root = nil
     end
-    self.openButton = nil
-    self.openLogsHotkey = nil
-    self.personalBestsToggle = nil
-    self.questCumulativeToggle = nil
-    self.questOrderToggle = nil
-    self.achievementOrderToggle = nil
-    self.xpLogsToggle = nil
-    self.dateFormatToggle = nil
-    self.timeFormatToggle = nil
-    self.greenLogToggle = nil
-    self.checkUpdateButton = nil
-    self.showOTAValuesButton = nil
-    if self.root ~= nil then
-        self.root:Destroy()
-        self.root = nil
-    end
-    if self.host ~= nil then self.host:Destroy() end
-    self.host = nil
+    self.cards, self.cardsByID = {}, {}
+    if self.openButton ~= nil then self.openButton:Destroy(); self.openButton = nil end
+    if self.root ~= nil then self.root:Destroy(); self.root = nil end
+    if self.host ~= nil then self.host:Destroy(); self.host = nil end
+    self.headerTitle, self.headerDivider = nil, nil
 end
 
 return LauncherPanel

@@ -1,4 +1,4 @@
--- Fetch wiki descriptions once and reuse them from PersistentDB
+-- Download, validate, and save combat achievement descriptions in small chunks
 local Json = require("Resources/Lib/json")
 local Storage = require("Resources/Lib/storage")
 local ClientConfig = require("Resources/Shared/client_config")
@@ -8,6 +8,7 @@ local Descriptions = {}
 local KEY = "unifiedlogs:combat_achievement_descriptions:v1"
 local current, loaded, request
 
+-- Check that the downloaded JSON has valid descriptions and name mappings
 local function valid(value)
     if type(value) ~= "table" or value.format ~= 1
         or type(value.descriptions) ~= "table" or next(value.descriptions) == nil
@@ -20,13 +21,17 @@ local function valid(value)
     return value
 end
 
+-- Load saved combat achievement descriptions from local storage
 function Descriptions.Current()
     if not loaded then
-        current, loaded = valid(Storage.ReadStructured(KEY)), true
+        local chunked = Storage.ReadChunked(KEY)
+        local decoded = type(chunked) == "string" and valid(Json.Decode(chunked)) or nil
+        current, loaded = decoded or valid(Storage.ReadStructured(KEY)), true
     end
     return current
 end
 
+-- Look up an achievement's description and fill in any live kill-count placeholders
 function Descriptions.Get(achievement)
     local data = Descriptions.Current()
     if data == nil then return nil end
@@ -47,6 +52,7 @@ function Descriptions.Get(achievement)
     return rendered
 end
 
+-- Download updated descriptions from GitHub if HTTP permission is granted and save them in chunks
 function Descriptions.Fetch(onChanged, onDone, force)
     local function finish(status)
         if onDone ~= nil then onDone(status) end
@@ -67,15 +73,17 @@ function Descriptions.Fetch(onChanged, onDone, force)
         local data = valid(Json.Decode(pending.data))
         if data == nil then return finish("Ignored unreadable descriptions") end
         if BossPatch.SameVersion(current, data) then return finish("Up to date") end
-        Storage.WriteStructured(KEY, data)
         current = data
+        Storage.WriteChunkedAsync(KEY, pending.data)
         finish("Applied new descriptions")
         onChanged()
     end)
     return true
 end
 
+-- Cancel any in-progress download or chunked save on shutdown
 function Descriptions.Shutdown()
+    Storage.CancelChunkedWrite(KEY)
     local pending = request
     request = nil
     if pending ~= nil then pcall(function() pending:Cancel() end) end

@@ -1,4 +1,4 @@
--- Load and save plugin settings
+-- Load, validate, and save user settings and per-character trophy checkboxes
 local Storage = require("Resources/Lib/storage")
 local Identity = require("Resources/Lib/player_identity")
 
@@ -8,9 +8,7 @@ local DEFAULT_OPEN_LOGS_HOTKEY = { GameKey.SHIFT, GameKey.F12 }
 local function normalizedKeybind(value, fallback)
     if type(value) ~= "table" then return fallback end
     local count = 0
-    for _ in pairs(value) do
-        count = count + 1
-    end
+    for _ in pairs(value) do count = count + 1 end
     if count ~= #value or count > 2 or count == 2 and value[1] == value[2] then return fallback end
     local keys = {}
     for index, code in ipairs(value) do
@@ -23,90 +21,137 @@ end
 local Settings = {
     key = "unifiedlogs:view_settings:v1",
     DEFAULT_OPEN_LOGS_HOTKEY = DEFAULT_OPEN_LOGS_HOTKEY,
-    STATUS_ALL = 0,
-    STATUS_COMPLETE = 1,
-    STATUS_INCOMPLETE = 2,
+    STATUS_ALL = 0, STATUS_COMPLETE = 1, STATUS_INCOMPLETE = 2,
     ALL_CATEGORIES_ID = 0,
 }
 
--- Build default settings
-local function defaults()
-    return {
-        activeSection = "bosses",
-        tierFilter = 0,
-        statusFilter = Settings.STATUS_ALL,
-        search = "",
-        categorySearch = "",
-        selectedCategoryID = Settings.ALL_CATEGORIES_ID,
-        activeTab = 1,
-        xpMode = "notice",
-        xpSkillID = 27,
-        enableXPLogs = false,
-        openLogsHotkey = { table.unpack(DEFAULT_OPEN_LOGS_HOTKEY) },
-        dateFormat = "us",
-        timeFormat = "12",
-        selectedSlayerGroup = "Asgarnia & Misthalin",
-        slayerSearch = "",
-        slayerMode = "drops",
-        selectedSoulGroup = "Souls",
-        soulSearch = "",
-        selectedTotemGroup = "All",
-        totemSearch = "",
-        selectedMenaphosGroup = "All",
-        menaphosSearch = "",
-        selectedAbilityGroup = "All",
-        abilitySearch = "",
-        selectedClueGroup = "General clue rewards",
-        clueSearch = "",
-        selectedPofGroup = "All",
-        selectedPohGroup = "Trophies",
-        selectedMinigameGroup = "Big Game Hunter",
-        minigameSearch = "",
-        selectedSkillingOutfitGroup = "All",
-        skillingOutfitSearch = "",
-        selectedPetGroup = "Skill Pets",
-        petSearch = "",
-        selectedEnchantmentGroup = "All",
-        enchantmentSearch = "",
-        miscMode = "thieving",
-        selectedThievingGroup = "Asuran Arsenal",
-        pofSearch = "",
-        selectedQuestID = nil,
-        questSearch = "",
-        questStatusFilter = "all",
-        questShowMiniquests = true,
-        questShowSeasonalQuests = true,
-        questRequirementsMet = false,
-        questSortBy = "name",
-        questUseCumulativeRequirements = true,
-        questOrderView = "linear",
-        questRequirementFilter = "all",
-        achievementMode = "overview",
-        skillingMode = "xp",
-        achievementOrderView = "linear",
-        achievementRequirementFilter = "all",
-        achievementRequirementSearch = "",
-        archaeologyMode = "mysteries",
-        selectedArchaeologyOtherGroup = "All",
-        archaeologyOtherSearch = "",
-        selectedMysterySite = "All dig sites",
-        selectedCollector = nil,
-        selectedRelicCategory = "All relics",
-        selectedRelicLoadout = nil,
-        showPersonalBests = true,
-        enableGreenLog = false,
-        trophyFound = {},
-        collapsedTiers = {},
+-- Keep navigation in memory and compare only user-controlled preferences.
+local snapshots = setmetatable({}, { __mode = "k" })
+local trophySnapshots = setmetatable({}, { __mode = "k" })
+local navigation = {
+    activeSection = true, activeTab = true, achievementTab = true, areaTaskArea = true,
+    xpMode = true, slayerMode = true, miscMode = true, achievementMode = true,
+    skillingMode = true, archaeologyMode = true,
+}
+
+local DEFAULTS = {
+    activeSection = "bosses", tierFilter = 0, statusFilter = 0, search = "", categorySearch = "",
+    selectedCategoryID = 0, activeTab = 1, xpMode = "notice", xpSkillID = 27,
+    enableXPLogs = false, dateFormat = "us", timeFormat = "12",
+    selectedSlayerGroup = "Asgarnia & Misthalin", slayerSearch = "", slayerMode = "drops",
+    selectedSoulGroup = "Souls", soulSearch = "", selectedTotemGroup = "All", totemSearch = "",
+    selectedMenaphosGroup = "All", menaphosSearch = "", selectedAbilityGroup = "All", abilitySearch = "",
+    selectedClueGroup = "General clue rewards", clueSearch = "", selectedPofGroup = "All",
+    selectedPohGroup = "Trophies", selectedMinigameGroup = "Big Game Hunter", minigameSearch = "",
+    selectedSkillingOutfitGroup = "All", skillingOutfitSearch = "", selectedPetGroup = "Skill Pets",
+    petSearch = "", selectedEnchantmentGroup = "All", enchantmentSearch = "", miscMode = "thieving",
+    selectedThievingGroup = "Asuran Arsenal", pofSearch = "", questSearch = "",
+    questStatusFilter = "all", questShowMiniquests = true, questShowSeasonalQuests = true,
+    questRequirementsMet = false, questSortBy = "name", questUseCumulativeRequirements = true,
+    questOrderView = "linear", questRequirementFilter = "all", achievementMode = "overview",
+    skillingMode = "xp", achievementOrderView = "linear", achievementRequirementFilter = "all",
+    achievementRequirementSearch = "", archaeologyMode = "mysteries",
+    selectedArchaeologyOtherGroup = "All", archaeologyOtherSearch = "",
+    selectedMysterySite = "All dig sites", selectedRelicCategory = "All relics",
+    showPersonalBests = true, enableGreenLog = false,
+}
+
+local PERSISTED_KEYS = {
+    "openLogsHotkey", "collapsedTiers", "selectedQuestID", "selectedCollector", "selectedRelicLoadout",
+    "achievementTab", "areaTaskArea", "areaTaskFilter", "areaTaskSearch",
+    "xpStartYear", "xpStartMonth", "xpStartDay", "xpEndYear", "xpEndMonth", "xpEndDay",
+    "xpCalendarYear", "xpCalendarMonth",
+}
+for key in pairs(DEFAULTS) do PERSISTED_KEYS[#PERSISTED_KEYS + 1] = key end
+
+local STRING_KEYS = {
+    "search", "categorySearch", "selectedSlayerGroup", "selectedSoulGroup", "soulSearch",
+    "selectedTotemGroup", "totemSearch", "selectedMenaphosGroup", "menaphosSearch", "slayerSearch",
+    "selectedAbilityGroup", "abilitySearch", "selectedClueGroup", "clueSearch", "selectedPofGroup",
+    "selectedPohGroup", "selectedMinigameGroup", "minigameSearch", "selectedSkillingOutfitGroup",
+    "skillingOutfitSearch", "selectedPetGroup", "petSearch", "selectedEnchantmentGroup",
+    "enchantmentSearch", "selectedThievingGroup", "pofSearch", "questSearch",
+    "achievementRequirementSearch", "selectedMysterySite", "selectedArchaeologyOtherGroup",
+    "archaeologyOtherSearch", "selectedCollector", "selectedRelicCategory",
+    "achievementTab", "skillingMode", "areaTaskArea", "areaTaskFilter", "areaTaskSearch",
+}
+
+local BOOLEAN_KEYS = {
+    "questShowMiniquests", "questShowSeasonalQuests", "questRequirementsMet",
+    "questUseCumulativeRequirements", "enableGreenLog", "showPersonalBests", "enableXPLogs",
+}
+
+local ENUMS = {
+    miscMode = { thieving = true, pof = true, minigames = true, pets = true, enchantments = true, skilling_outfits = true, totems = true },
+    questRequirementFilter = { all = true, incomplete = true },
+    questOrderView = { linear = true, tree = true },
+    achievementOrderView = { linear = true, tree = true },
+    achievementRequirementFilter = { all = true, incomplete = true, unblocked = true },
+    achievementMode = {
+        overview = true, master_quest = true, max = true, completionist = true,
+        trimmed_completionist = true, master_max = true, master_completionist = true,
+        master_trimmed_completionist = true,
+    },
+    dateFormat = { us = true, european = true },
+    timeFormat = { ["12"] = true, ["24"] = true },
+    questSortBy = { name = true, status = true, release = true },
+    archaeologyMode = { mysteries = true, collectors = true, relics = true, loadouts = true, other = true },
+}
+
+local BOUNDS = {
+    tierFilter = { 0, 6 }, statusFilter = { 0, 2 }, selectedRelicLoadout = { 0, 3 },
+    xpStartYear = { 2000, 2200 }, xpEndYear = { 2000, 2200 },
+    xpStartMonth = { 1, 12 }, xpEndMonth = { 1, 12 },
+    xpCalendarYear = { 2000, 2200 }, xpCalendarMonth = { 1, 12 },
+    xpStartDay = { 1, 31 }, xpEndDay = { 1, 31 }, xpSkillID = { 0, 28 },
+}
+
+local VALID_TABS = { [1] = true, [2] = true, [3] = true, [4] = true, [5] = true, [7] = true }
+
+local function copy(value)
+    if type(value) ~= "table" then return value end
+    local result = {}
+    for key, item in pairs(value) do result[key] = copy(item) end
+    return result
+end
+
+local function equal(left, right)
+    if type(left) ~= "table" or type(right) ~= "table" then return left == right end
+    for key, item in pairs(left) do if not equal(item, right[key]) then return false end end
+    for key in pairs(right) do if left[key] == nil then return false end end
+    return true
+end
+
+local function settingsValues(state)
+    local result = {}
+    for _, key in ipairs(PERSISTED_KEYS) do result[key] = state[key] end
+    return result
+end
+
+local function preferences(values)
+    local result = {}
+    for key, value in pairs(values) do
+        if not navigation[key] and not key:match("^selected") then result[key] = copy(value) end
+    end
+    return result
+end
+
+local function remember(state, saved)
+    snapshots[state] = {
+        preferences = preferences(settingsValues(state)),
+        legacyTrophies = type(saved) == "table" and copy(saved.trophyFound) or nil,
     }
+    return state
 end
 
-local function copyBoundedNumber(state, saved, key, minimum, maximum)
-    local value = tonumber(saved[key])
-    if value == nil or value < minimum or value > maximum then return end
-    state[key] = value
+local function defaults()
+    local state = copy(DEFAULTS)
+    state.openLogsHotkey = { table.unpack(DEFAULT_OPEN_LOGS_HOTKEY) }
+    state.trophyFound = {}
+    state.collapsedTiers = {}
+    return state
 end
 
--- Validate the saved section
 local function validActiveSection(registry, value)
     if type(value) ~= "string" then return nil end
     for _, section in ipairs(registry.ordered or {}) do
@@ -121,6 +166,7 @@ function Settings.RefreshPlayer(state)
     if state.playerID == playerID then return false end
     state.playerID = playerID
     state.trophyFound = {}
+    trophySnapshots[state] = nil
     local key = Identity.Key(playerID, "trophies:v1")
     local saved = key and Storage.ReadStructured(key)
     if type(saved) == "table" then
@@ -130,6 +176,7 @@ function Settings.RefreshPlayer(state)
             end
         end
     end
+    trophySnapshots[state] = copy(state.trophyFound)
     return true
 end
 
@@ -138,65 +185,27 @@ function Settings.Load(registry)
     local state = defaults()
     Settings.RefreshPlayer(state)
     local saved = Storage.ReadStructured(Settings.key)
-    if type(saved) ~= "table" then return state end
+    if type(saved) ~= "table" then return remember(state) end
 
-    local tier = tonumber(saved.tierFilter)
-    if tier ~= nil and tier >= 0 and tier <= 6 then state.tierFilter = tier end
-
-    local status = tonumber(saved.statusFilter)
-    if
-        status == Settings.STATUS_ALL
-        or status == Settings.STATUS_COMPLETE
-        or status == Settings.STATUS_INCOMPLETE
-    then
-        state.statusFilter = status
-    end
-
-    for _, key in ipairs({
-        "search",
-        "categorySearch",
-        "selectedSlayerGroup",
-        "selectedSoulGroup", "soulSearch", "selectedTotemGroup", "totemSearch",
-        "selectedMenaphosGroup", "menaphosSearch",
-        "slayerSearch",
-        "selectedAbilityGroup",
-        "abilitySearch",
-        "selectedClueGroup",
-        "clueSearch",
-        "selectedPofGroup",
-        "selectedPohGroup",
-        "selectedMinigameGroup",
-        "minigameSearch",
-        "selectedSkillingOutfitGroup",
-        "skillingOutfitSearch",
-        "selectedPetGroup",
-        "petSearch",
-        "selectedEnchantmentGroup",
-        "enchantmentSearch",
-        "selectedThievingGroup",
-        "pofSearch",
-        "questSearch",
-        "achievementRequirementSearch",
-        "selectedMysterySite",
-        "selectedArchaeologyOtherGroup",
-        "archaeologyOtherSearch",
-        "selectedCollector",
-        "selectedRelicCategory",
-    }) do
+    for _, key in ipairs(STRING_KEYS) do
         if type(saved[key]) == "string" then state[key] = saved[key] end
     end
+    for _, key in ipairs(BOOLEAN_KEYS) do
+        if type(saved[key]) == "boolean" then state[key] = saved[key] end
+    end
+    for key, allowed in pairs(ENUMS) do
+        if allowed[saved[key]] then state[key] = saved[key] end
+    end
+    for key, range in pairs(BOUNDS) do
+        local value = tonumber(saved[key])
+        if value ~= nil and value >= range[1] and value <= range[2] then state[key] = value end
+    end
 
-    local selectedQuestID = tonumber(saved.selectedQuestID)
-    if saved.miscMode == "thieving" or saved.miscMode == "pof" or saved.miscMode == "minigames"
-        or saved.miscMode == "pets" or saved.miscMode == "enchantments"
-        or saved.miscMode == "skilling_outfits" or saved.miscMode == "totems" then
-        state.miscMode = saved.miscMode
-    end
-    if saved.miscMode == "menaphos" then
-        state.miscMode, state.selectedMinigameGroup = "minigames", "Menaphos"
-        state.minigameSearch = type(saved.menaphosSearch) == "string" and saved.menaphosSearch or ""
-    end
-    if selectedQuestID ~= nil then state.selectedQuestID = selectedQuestID end
+    state.openLogsHotkey = normalizedKeybind(saved.openLogsHotkey, state.openLogsHotkey)
+    if type(saved.collapsedTiers) == "table" then state.collapsedTiers = saved.collapsedTiers end
+    if tonumber(saved.selectedQuestID) ~= nil then state.selectedQuestID = tonumber(saved.selectedQuestID) end
+    if tonumber(saved.selectedCategoryID) ~= nil then state.selectedCategoryID = tonumber(saved.selectedCategoryID) end
+
     if saved.questStatusFilter == "all" or saved.questStatusFilter == "completed"
         or saved.questStatusFilter == "incomplete" then
         state.questStatusFilter = saved.questStatusFilter
@@ -205,208 +214,74 @@ function Settings.Load(registry)
     elseif saved.questShowCompleted == false and saved.questShowIncomplete == true then
         state.questStatusFilter = "incomplete"
     end
-    if type(saved.questShowMiniquests) == "boolean" then
-        state.questShowMiniquests = saved.questShowMiniquests
-    end
-    if type(saved.questShowSeasonalQuests) == "boolean" then
-        state.questShowSeasonalQuests = saved.questShowSeasonalQuests
-    end
-    if type(saved.questRequirementsMet) == "boolean" then
-        state.questRequirementsMet = saved.questRequirementsMet
-    end
-    if type(saved.questUseCumulativeRequirements) == "boolean" then
-        state.questUseCumulativeRequirements = saved.questUseCumulativeRequirements
-    end
-    if saved.questRequirementFilter == "all" or saved.questRequirementFilter == "incomplete" then
-        state.questRequirementFilter = saved.questRequirementFilter
-    end
-    if saved.questOrderView == "linear" or saved.questOrderView == "tree" then
-        state.questOrderView = saved.questOrderView
-    end
-    if
-        saved.achievementMode == "overview"
-        or saved.achievementMode == "master_quest"
-        or saved.achievementMode == "max"
-        or saved.achievementMode == "completionist"
-        or saved.achievementMode == "trimmed_completionist"
-        or saved.achievementMode == "master_max"
-        or saved.achievementMode == "master_completionist"
-        or saved.achievementMode == "master_trimmed_completionist"
-    then
-        state.achievementMode = saved.achievementMode
-    end
-    if saved.achievementOrderView == "linear" or saved.achievementOrderView == "tree" then
-        state.achievementOrderView = saved.achievementOrderView
-    end
-    if
-        saved.achievementRequirementFilter == "all"
-        or saved.achievementRequirementFilter == "incomplete"
-        or saved.achievementRequirementFilter == "unblocked"
-    then
-        state.achievementRequirementFilter = saved.achievementRequirementFilter
-    end
-    if type(saved.enableGreenLog) == "boolean" then state.enableGreenLog = saved.enableGreenLog end
-    if type(saved.showPersonalBests) == "boolean" then
-        state.showPersonalBests = saved.showPersonalBests
-    end
-    if type(saved.enableXPLogs) == "boolean" then state.enableXPLogs = saved.enableXPLogs end
-    state.openLogsHotkey = normalizedKeybind(saved.openLogsHotkey, state.openLogsHotkey)
-    if saved.dateFormat == "us" or saved.dateFormat == "european" then
-        state.dateFormat = saved.dateFormat
-    end
-    if saved.timeFormat == "12" or saved.timeFormat == "24" then
-        state.timeFormat = saved.timeFormat
-    end
-    if
-        saved.questSortBy == "name"
-        or saved.questSortBy == "status"
-        or saved.questSortBy == "release"
-    then
-        state.questSortBy = saved.questSortBy
-    end
-    if
-        saved.archaeologyMode == "mysteries"
-        or saved.archaeologyMode == "collectors"
-        or saved.archaeologyMode == "relics"
-        or saved.archaeologyMode == "loadouts"
-        or saved.archaeologyMode == "other"
-    then
-        state.archaeologyMode = saved.archaeologyMode
-    end
-    local selectedRelicLoadout = tonumber(saved.selectedRelicLoadout)
-    if selectedRelicLoadout ~= nil and selectedRelicLoadout >= 0 and selectedRelicLoadout <= 3 then
-        state.selectedRelicLoadout = selectedRelicLoadout
+
+    if saved.miscMode == "menaphos" then
+        state.miscMode, state.selectedMinigameGroup = "minigames", "Menaphos"
+        state.minigameSearch = type(saved.menaphosSearch) == "string" and saved.menaphosSearch or ""
     end
 
-    local categoryID = tonumber(saved.selectedCategoryID)
-    if categoryID ~= nil then state.selectedCategoryID = categoryID end
     local activeTab = tonumber(saved.activeTab)
-    if activeTab == 1 or activeTab == 2 or activeTab == 3 or activeTab == 4 or activeTab == 5 or activeTab == 7 then
-        state.activeTab = activeTab
-    end
+    if VALID_TABS[activeTab] then state.activeTab = activeTab end
     if activeTab == 6 or activeTab == 4 and saved.slayerMode == "souls" then
         state.activeTab, state.selectedSlayerGroup = 4, "Souls"
         state.slayerSearch = type(saved.soulSearch) == "string" and saved.soulSearch or ""
     end
+
     if saved.xpMode == "notice" or saved.xpMode == "overall" or saved.xpMode == "skills"
         or saved.xpMode == "danger" then
         state.xpMode = saved.xpMode
+    elseif type(saved.xpMode) == "string" then
+        local skillID = tonumber(string.match(saved.xpMode, "^skill:(%d+)$"))
+        if skillID ~= nil and skillID >= 0 and skillID <= 28 then
+            state.xpMode, state.xpSkillID = saved.xpMode, skillID
+        end
     end
-    copyBoundedNumber(state, saved, "xpStartYear", 2000, 2200)
-    copyBoundedNumber(state, saved, "xpEndYear", 2000, 2200)
-    copyBoundedNumber(state, saved, "xpStartMonth", 1, 12)
-    copyBoundedNumber(state, saved, "xpEndMonth", 1, 12)
-    copyBoundedNumber(state, saved, "xpCalendarYear", 2000, 2200)
-    copyBoundedNumber(state, saved, "xpCalendarMonth", 1, 12)
-    copyBoundedNumber(state, saved, "xpStartDay", 1, 31)
-    copyBoundedNumber(state, saved, "xpEndDay", 1, 31)
-    copyBoundedNumber(state, saved, "xpSkillID", 0, 28)
 
-    for _, key in ipairs({ "achievementTab", "skillingMode", "areaTaskArea", "areaTaskFilter", "areaTaskSearch" }) do
-        if type(saved[key]) == "string" then state[key] = saved[key] end
-    end
     local activeSection = validActiveSection(registry, saved.activeSection)
     if activeSection ~= nil then state.activeSection = activeSection end
     if saved.activeSection == "quests" then
         state.activeSection, state.achievementTab = "achievements", "quests"
     elseif saved.activeSection == "misc" then
-        if saved.miscMode == "minigames" or saved.miscMode == "menaphos" then state.activeSection = "minigames"
-        elseif saved.miscMode == "thieving" then state.activeSection, state.skillingMode = "xp", "thieving"
+        if saved.miscMode == "minigames" or saved.miscMode == "menaphos" then
+            state.activeSection = "minigames"
+        elseif saved.miscMode == "thieving" then
+            state.activeSection, state.skillingMode = "xp", "thieving"
         elseif saved.miscMode == "pets" then
-            if saved.selectedPetGroup == "Revenant Pets" then state.activeSection, state.activeTab, state.selectedSlayerGroup = "bosses", 4, "Revenant Pets"
-            else state.activeSection, state.skillingMode = "xp", "pets" end
-        elseif saved.miscMode == "enchantments" then state.activeSection, state.activeTab = "bosses", 7 end
+            if saved.selectedPetGroup == "Revenant Pets" then
+                state.activeSection, state.activeTab, state.selectedSlayerGroup = "bosses", 4, "Revenant Pets"
+            else
+                state.activeSection, state.skillingMode = "xp", "pets"
+            end
+        elseif saved.miscMode == "enchantments" then
+            state.activeSection, state.activeTab = "bosses", 7
+        end
     end
-    if type(saved.collapsedTiers) == "table" then state.collapsedTiers = saved.collapsedTiers end
-    return state
+    return remember(state, saved)
 end
 
--- Save current settings
+-- Save settings only when a real preference changed, skipping tab switches
 function Settings.Save(state)
-    local legacy = Storage.ReadStructured(Settings.key)
-    local playerKey = Identity.Key(state.playerID, "trophies:v1")
-    local playerSaved = true
-    if playerKey ~= nil and state.playerID == Identity.Current()
-        and (next(state.trophyFound) ~= nil or Storage.ReadStructured(playerKey) ~= nil) then
-        playerSaved = Storage.WriteStructured(playerKey, state.trophyFound)
-    end
-    local saved = Storage.WriteStructured(Settings.key, {
-        activeSection = state.activeSection,
-        tierFilter = state.tierFilter,
-        statusFilter = state.statusFilter,
-        search = state.search,
-        categorySearch = state.categorySearch,
-        selectedCategoryID = state.selectedCategoryID,
-        activeTab = state.activeTab,
-        xpMode = state.xpMode,
-        xpStartYear = state.xpStartYear,
-        xpStartMonth = state.xpStartMonth,
-        xpStartDay = state.xpStartDay,
-        xpEndYear = state.xpEndYear,
-        xpEndMonth = state.xpEndMonth,
-        xpEndDay = state.xpEndDay,
-        xpCalendarYear = state.xpCalendarYear,
-        xpCalendarMonth = state.xpCalendarMonth,
-        xpSkillID = state.xpSkillID,
-        enableXPLogs = state.enableXPLogs,
-        openLogsHotkey = state.openLogsHotkey,
-        dateFormat = state.dateFormat,
-        timeFormat = state.timeFormat,
-        selectedSlayerGroup = state.selectedSlayerGroup,
-        slayerSearch = state.slayerSearch,
-        slayerMode = state.slayerMode,
-        selectedSoulGroup = state.selectedSoulGroup, soulSearch = state.soulSearch,
-        selectedTotemGroup = state.selectedTotemGroup, totemSearch = state.totemSearch,
-        selectedMenaphosGroup = state.selectedMenaphosGroup, menaphosSearch = state.menaphosSearch,
-        selectedAbilityGroup = state.selectedAbilityGroup,
-        abilitySearch = state.abilitySearch,
-        selectedClueGroup = state.selectedClueGroup,
-        clueSearch = state.clueSearch,
-        selectedPofGroup = state.selectedPofGroup,
-        selectedPohGroup = state.selectedPohGroup,
-        selectedMinigameGroup = state.selectedMinigameGroup,
-        minigameSearch = state.minigameSearch,
-        selectedSkillingOutfitGroup = state.selectedSkillingOutfitGroup,
-        skillingOutfitSearch = state.skillingOutfitSearch,
-        selectedPetGroup = state.selectedPetGroup,
-        petSearch = state.petSearch,
-        selectedEnchantmentGroup = state.selectedEnchantmentGroup,
-        enchantmentSearch = state.enchantmentSearch,
-        miscMode = state.miscMode,
-        selectedThievingGroup = state.selectedThievingGroup,
-        pofSearch = state.pofSearch,
-        selectedQuestID = state.selectedQuestID,
-        questSearch = state.questSearch,
-        questStatusFilter = state.questStatusFilter,
-        questShowMiniquests = state.questShowMiniquests,
-        questShowSeasonalQuests = state.questShowSeasonalQuests,
-        questRequirementsMet = state.questRequirementsMet,
-        questSortBy = state.questSortBy,
-        questUseCumulativeRequirements = state.questUseCumulativeRequirements,
-        questOrderView = state.questOrderView,
-        questRequirementFilter = state.questRequirementFilter,
-        achievementMode = state.achievementMode,
-        achievementTab = state.achievementTab,
-        skillingMode = state.skillingMode,
-        areaTaskArea = state.areaTaskArea,
-        areaTaskFilter = state.areaTaskFilter,
-        areaTaskSearch = state.areaTaskSearch,
-        achievementOrderView = state.achievementOrderView,
-        achievementRequirementFilter = state.achievementRequirementFilter,
-        achievementRequirementSearch = state.achievementRequirementSearch,
-        archaeologyMode = state.archaeologyMode,
-        selectedArchaeologyOtherGroup = state.selectedArchaeologyOtherGroup,
-        archaeologyOtherSearch = state.archaeologyOtherSearch,
-        selectedMysterySite = state.selectedMysterySite,
-        selectedCollector = state.selectedCollector,
-        selectedRelicCategory = state.selectedRelicCategory,
-        selectedRelicLoadout = state.selectedRelicLoadout,
-        showPersonalBests = state.showPersonalBests,
-        enableGreenLog = state.enableGreenLog,
-        trophyFound = type(legacy) == "table" and legacy.trophyFound or nil,
-        collapsedTiers = state.collapsedTiers,
-    })
-    return saved and playerSaved
+    local values = settingsValues(state)
+    local current = preferences(values)
+    local previous = snapshots[state]
+    if previous and equal(previous.preferences, current) then return true end
+    values.trophyFound = previous and copy(previous.legacyTrophies) or nil
+    if not Storage.WriteStructured(Settings.key, values) then return false end
+    snapshots[state] = { preferences = current, legacyTrophies = values.trophyFound }
+    return true
+end
+
+-- Save manually checked POH trophies separately for the active character
+function Settings.SaveTrophies(state)
+    local key = Identity.Key(state.playerID, "trophies:v1")
+    if key == nil or state.playerID ~= Identity.Current() then return false end
+    local previous = trophySnapshots[state]
+    if previous == nil then previous = Storage.ReadStructured(key) or {} end
+    if equal(previous, state.trophyFound) then return true end
+    local values = copy(state.trophyFound)
+    if not Storage.WriteStructured(key, values) then return false end
+    trophySnapshots[state] = values
+    return true
 end
 
 return Settings

@@ -1,80 +1,66 @@
--- Render the quest details panel
-local QuestDetailsPanel = {}
-QuestDetailsPanel.__index = QuestDetailsPanel
-
+-- Draw the selected quest's skill requirements and prerequisite quest list
 local SkillIcons = require("Resources/Shared/skills/skill_icons")
 local UI = require("Resources/Shared/ui/components")
 local SidebarList = require("Resources/Shared/ui/sidebar_list")
 local ProgressStyle = require("Resources/Shared/ui/progress_style")
 local CollectionGroupPanel = require("Resources/Shared/ui/collection_group_panel")
 
-local LIST_TOP = 34
-local ROW_HEIGHT = SidebarList.ROW_HEIGHT
+local QuestDetailsPanel = {}
+QuestDetailsPanel.__index = QuestDetailsPanel
 
+local LIST_TOP, ROW_HEIGHT = 34, SidebarList.ROW_HEIGHT
 local rectangle = UI.Rectangle
 
--- Create detail panel text
 local function text(parent, value, x, y, width, height, options)
     options = options or {}
     if options.font == nil then options.font = id.Font.MUSEO_SANS_13PT_REGULAR end
     return UI.Text(parent, value, x, y, width, height, options)
 end
 
+local function remember(self, component)
+    self.elements[#self.elements + 1] = component
+    return component
+end
+
+local function frameColumn(parent, width, height)
+    if height <= 0 then return end
+    rectangle(parent, 0, 0, 1, height, ProgressStyle.GROUP_BORDER):MoveToFront()
+    rectangle(parent, width - 1, 0, 1, height, ProgressStyle.GROUP_BORDER):MoveToFront()
+    rectangle(parent, 0, height - 1, width, 1, ProgressStyle.GROUP_BORDER):MoveToFront()
+end
+
 function QuestDetailsPanel.new(parent, options)
-    local self = setmetatable({}, QuestDetailsPanel)
-    self.options = options
+    local self = setmetatable({ options = options, elements = {} }, QuestDetailsPanel)
     self.root = UI.ContentLayer(parent)
-    self.root:SetPos(self.options.x or 0, self.options.y or 0)
-    self.root:SetSize(self.options.width, self.options.height)
+    self.root:SetPos(options.x or 0, options.y or 0)
+    self.root:SetSize(options.width, options.height)
     self.root.clickthrough = true
-    self.elements = {}
     return self
 end
 
 function QuestDetailsPanel:Clear()
     self.orderEntries = {}
-    if self.skillScroll ~= nil then self.skillScroll:Destroy() end
-    if self.orderScroll ~= nil then self.orderScroll:Destroy() end
-    self.skillScroll = nil
-    self.orderScroll = nil
-    for _, element in ipairs(self.elements) do
-        element:Destroy()
-    end
+    if self.skillScroll ~= nil then self.skillScroll:Destroy(); self.skillScroll = nil end
+    if self.orderScroll ~= nil then self.orderScroll:Destroy(); self.orderScroll = nil end
+    for _, element in ipairs(self.elements) do element:Destroy() end
     self.elements = {}
 end
 
 function QuestDetailsPanel:RenderEmpty(message)
     self:Clear()
     if self.requirementCombo ~= nil then self.requirementCombo.root.hidden = true end
-    self.elements[1] =
-        text(self.root, message, 14, 14, self.root.width - 28, 32, { colour = 0xC9BEA4FF })
-end
-
--- Track a created component
-local function remember(self, component)
-    self.elements[#self.elements + 1] = component
-    return component
+    self.elements[1] = text(self.root, message, 14, 14, self.root.width - 28, 32, { colour = 0xC9BEA4FF })
 end
 
 function QuestDetailsPanel:RenderTitle(state, options)
-    local quest = state.quest
-    local titleWidth = self.root.width - 184
-    remember(
-        self,
-        text(self.root, string.upper(quest.name), 12, 2, titleWidth, 30, {
-            font = id.Font.CINZEL_18PT_BOLD,
-            colour = 0xF2C66DFF,
-        })
-    )
-    -- Keep the dropdown mounted while its callback rebuilds the requirement rows.
+    remember(self, text(self.root, string.upper(state.quest.name), 12, 2, self.root.width - 184, 30, {
+        font = id.Font.CINZEL_18PT_BOLD, colour = 0xF2C66DFF,
+    }))
     if self.requirementCombo == nil then
         local RequirementCombo = prettyui.OrderedComboBox or prettyui.ComboBox
         self.requirementCombo = RequirementCombo.new(self.root, {
             x = self.root.width - 168, y = 2, width = 156, height = 28,
-            entries = {
-                { id = 1, label = "Show all" },
-                { id = 2, label = "Show incomplete" },
-            },
+            entries = { { id = 1, label = "Show all" }, { id = 2, label = "Show incomplete" } },
             selectedID = state.requirementFilter == "incomplete" and 2 or 1,
             onChange = function(_, entryID, _, eventType)
                 if eventType ~= nil and ui.SelectionChangeEvent ~= nil
@@ -88,289 +74,120 @@ function QuestDetailsPanel:RenderTitle(state, options)
     self.requirementCombo.root.hidden = false
     self.requirementCombo:Select(state.requirementFilter == "incomplete" and 2 or 1, false)
 
-    local previousQuest = options.previousQuest
-    if previousQuest ~= nil then
-        remember(
-            self,
-            UI.ClickableText(
-                self.root,
-                "<lt> Back to " .. previousQuest.name,
-                12,
-                LIST_TOP,
-                self.root.width - 24,
-                24,
-                {
-                    font = id.Font.MUSEO_SANS_11PT_REGULAR,
-                    colour = 0xD6CCB5FF,
-                    action = self.options.onBack,
-                }
-            )
-        )
+    if options.previousQuest ~= nil then
+        remember(self, UI.ClickableText(self.root, "<lt> Back to " .. options.previousQuest.name,
+            12, LIST_TOP, self.root.width - 24, 24, {
+                font = id.Font.MUSEO_SANS_11PT_REGULAR, colour = 0xD6CCB5FF, action = self.options.onBack,
+            }))
     end
 end
 
 function QuestDetailsPanel:RenderHeaders(state, columnTop, skillWidth, questX, questWidth)
-    -- Create a detail section header
     local function header(x, width, title, complete, total)
-        local components = CollectionGroupPanel.Header(self.root, {
-            x = x,
-            y = columnTop,
-            width = width,
-            title = title,
-            titleWidth = width - 114,
-            countLabel = tostring(complete) .. " / " .. tostring(total),
-            countInset = 96,
-            countWidth = 64,
-            complete = total > 0 and complete == total,
-            showWedge = false,
-        })
-        for _, component in ipairs(components) do
-            remember(self, component)
-        end
+        for _, component in ipairs(CollectionGroupPanel.Header(self.root, {
+            x = x, y = columnTop, width = width, title = title, titleWidth = width - 114,
+            countLabel = tostring(complete) .. " / " .. tostring(total), countInset = 96, countWidth = 64,
+            complete = total > 0 and complete == total, showWedge = false,
+        })) do remember(self, component) end
     end
     header(0, skillWidth, "MINIMUM LEVELS", state.completedSkills, state.totalSkills or #state.skills)
-    remember(
-        self,
-        rectangle(self.root, questX - 8, columnTop, 1, self.root.height - columnTop, 0x5A4934FF)
-    )
-    header(
-        questX,
-        questWidth,
-        state.orderView == "tree" and "QUEST TREE" or "QUEST ORDER",
-        state.completedQuests,
-        #state.chain
-    )
+    remember(self, rectangle(self.root, questX - 8, columnTop, 1, self.root.height - columnTop, 0x5A4934FF))
+    header(questX, questWidth, state.orderView == "tree" and "QUEST TREE" or "QUEST ORDER",
+        state.completedQuests, #state.chain)
 end
 
+-- Draw the skill requirements column with icons and player level comparisons
 function QuestDetailsPanel:RenderSkills(state, skillWidth, scrollTop, scrollHeight)
     local skills = state.skills
     self.skillScroll = prettyui.SimpleView.new(self.root, {
-        categoryID = "auto",
-        x = 0,
-        y = scrollTop,
-        width = skillWidth,
-        height = scrollHeight,
-        contentHeight = math.max(scrollHeight, math.max(1, #skills) * ROW_HEIGHT),
-        scrollStep = ROW_HEIGHT,
+        categoryID = "auto", x = 0, y = scrollTop, width = skillWidth, height = scrollHeight,
+        contentHeight = math.max(scrollHeight, math.max(1, #skills) * ROW_HEIGHT), scrollStep = ROW_HEIGHT,
     })
-    local skillRowWidth = math.max(120, self.skillScroll.content.width)
+    local content = self.skillScroll.content
+    local rowWidth = math.max(120, content.width)
     if #skills == 0 then
-        rectangle(self.skillScroll.content, 0, 0, skillRowWidth, ROW_HEIGHT, ProgressStyle.ROW_ODD)
-        text(
-            self.skillScroll.content,
-            state.requirementFilter == "incomplete" and (state.totalSkills or 0) > 0
-                and "All skill levels met." or "No skill levels required.",
-            12,
-            0,
-            skillRowWidth - 24,
-            ROW_HEIGHT,
-            { colour = 0xB9AE98FF }
-        )
+        rectangle(content, 0, 0, rowWidth, ROW_HEIGHT, ProgressStyle.ROW_ODD)
+        local emptyText = state.requirementFilter == "incomplete" and (state.totalSkills or 0) > 0
+            and "All skill levels met." or "No skill levels required."
+        text(content, emptyText, 12, 0, rowWidth - 24, ROW_HEIGHT, { colour = 0xB9AE98FF })
     end
     local skillY = 0
     for index, requirement in ipairs(skills) do
-        rectangle(
-            self.skillScroll.content,
-            0,
-            skillY,
-            skillRowWidth,
-            ROW_HEIGHT,
-            ProgressStyle.RowColour(index)
-        )
-        local spriteID = SkillIcons.SpriteID(requirement.id)
-        local labelX = 12
+        rectangle(content, 0, skillY, rowWidth, ROW_HEIGHT, ProgressStyle.RowColour(index))
+        local spriteID, labelX = SkillIcons.SpriteID(requirement.id), 12
         if spriteID ~= nil then
-            local icon = UI.NewComponent(ui.Sprite, self.skillScroll.content)
+            local icon = UI.NewComponent(ui.Sprite, content)
             icon:SetPos(8, skillY + 4)
             icon:SetSize(24, 24)
-            icon.spriteID = spriteID
-            icon.clickthrough = true
-            labelX = 40
+            icon.spriteID, icon.clickthrough, labelX = spriteID, true, 40
         end
-        local requirementMet = state.skillStates[index] == true
-        local requirementColour = requirementMet and ProgressStyle.TEXT_COMPLETE
-            or ProgressStyle.TEXT_NORMAL
-        text(
-            self.skillScroll.content,
-            requirement.name,
-            labelX,
-            skillY,
-            skillRowWidth - labelX - 86,
-            ROW_HEIGHT,
-            {
-                font = id.Font.MUSEO_SANS_13PT_BOLD,
-                colour = requirementColour,
-            }
-        )
-        text(
-            self.skillScroll.content,
-            tostring(requirement.level),
-            skillRowWidth - 76,
-            skillY,
-            40,
-            ROW_HEIGHT,
-            {
-                font = id.Font.MUSEO_SANS_13PT_BOLD,
-                colour = requirementColour,
-                alignHorizontal = ui.AlignMode.BOTTOMRIGHT,
-            }
-        )
-        ProgressStyle.CompletionMark(
-            self.skillScroll.content,
-            skillRowWidth - 26,
-            skillY + math.floor((ROW_HEIGHT - 14) / 2),
-            requirementMet
-        )
-        if requirementMet then
-            ProgressStyle.Wedge(self.skillScroll.content, 1, skillY + 1, ROW_HEIGHT - 2)
-                :MoveToFront()
-        end
-        rectangle(
-            self.skillScroll.content,
-            0,
-            skillY + ROW_HEIGHT - 1,
-            skillRowWidth,
-            1,
-            ProgressStyle.ROW_DIVIDER
-        )
+        local met = state.skillStates[index] == true
+        local colour = met and ProgressStyle.TEXT_COMPLETE or ProgressStyle.TEXT_NORMAL
+        text(content, requirement.name, labelX, skillY, rowWidth - labelX - 86, ROW_HEIGHT, {
+            font = id.Font.MUSEO_SANS_13PT_BOLD, colour = colour,
+        })
+        text(content, tostring(requirement.level), rowWidth - 76, skillY, 40, ROW_HEIGHT, {
+            font = id.Font.MUSEO_SANS_13PT_BOLD, colour = colour, alignHorizontal = ui.AlignMode.BOTTOMRIGHT,
+        })
+        ProgressStyle.CompletionMark(content, rowWidth - 26, skillY + math.floor((ROW_HEIGHT - 14) / 2), met)
+        if met then ProgressStyle.Wedge(content, 1, skillY + 1, ROW_HEIGHT - 2):MoveToFront() end
+        rectangle(content, 0, skillY + ROW_HEIGHT - 1, rowWidth, 1, ProgressStyle.ROW_DIVIDER)
         skillY = skillY + ROW_HEIGHT
     end
-    local skillContentHeight = #skills == 0 and ROW_HEIGHT or skillY
-    rectangle(self.skillScroll.content, 0, 0, 1, skillContentHeight, ProgressStyle.GROUP_BORDER):MoveToFront()
-    rectangle(
-        self.skillScroll.content,
-        skillRowWidth - 1,
-        0,
-        1,
-        skillContentHeight,
-        ProgressStyle.GROUP_BORDER
-    ):MoveToFront()
-    rectangle(
-        self.skillScroll.content,
-        0,
-        skillContentHeight - 1,
-        skillRowWidth,
-        1,
-        ProgressStyle.GROUP_BORDER
-    ):MoveToFront()
+    frameColumn(content, rowWidth, #skills == 0 and ROW_HEIGHT or skillY)
     self.skillScroll:SetContentHeight(math.max(scrollHeight, skillY))
 end
 
+-- Draw the prerequisite quests column in linear or tree order
 function QuestDetailsPanel:RenderOrder(state, options, questX, questWidth, scrollTop, scrollHeight)
     local orderRows = state.orderRows
     self.orderScroll = prettyui.SimpleView.new(self.root, {
-        categoryID = "auto",
-        x = questX,
-        y = scrollTop,
-        width = questWidth,
-        height = scrollHeight,
-        contentHeight = math.max(scrollHeight, #orderRows * ROW_HEIGHT),
-        scrollStep = ROW_HEIGHT,
+        categoryID = "auto", x = questX, y = scrollTop, width = questWidth, height = scrollHeight,
+        contentHeight = math.max(scrollHeight, #orderRows * ROW_HEIGHT), scrollStep = ROW_HEIGHT,
     })
-    local rowWidth = math.max(240, self.orderScroll.content.width)
-    local y = 0
+    local content = self.orderScroll.content
+    local rowWidth, y = math.max(240, content.width), 0
     if #orderRows == 0 and state.requirementFilter == "incomplete" then
-        text(self.orderScroll.content, "All quests complete.", 12, 0, rowWidth - 24, ROW_HEIGHT,
-            { colour = 0xB9AE98FF })
+        text(content, "All quests complete.", 12, 0, rowWidth - 24, ROW_HEIGHT, { colour = 0xB9AE98FF })
     end
     for index, orderRow in ipairs(orderRows) do
         local linkedQuest = orderRow.quest
         local complete = state.chainStates[linkedQuest.id] == true
-        rectangle(
-            self.orderScroll.content,
-            0,
-            y,
-            rowWidth,
-            ROW_HEIGHT,
-            ProgressStyle.RowColour(index)
-        )
+        rectangle(content, 0, y, rowWidth, ROW_HEIGHT, ProgressStyle.RowColour(index))
         local labelX = 50
         if state.orderView == "tree" then
-            local depth = math.max(0, tonumber(orderRow.depth) or 0)
-            local branchGap = 16
+            local depth, branchGap = math.max(0, tonumber(orderRow.depth) or 0), 16
             for level = 1, depth - 1 do
                 if orderRow.continuations[level] == true then
-                    rectangle(
-                        self.orderScroll.content,
-                        16 + (level - 1) * branchGap,
-                        y,
-                        1,
-                        ROW_HEIGHT,
-                        ProgressStyle.GROUP_BORDER
-                    )
+                    rectangle(content, 16 + (level - 1) * branchGap, y, 1, ROW_HEIGHT, ProgressStyle.GROUP_BORDER)
                 end
             end
             if depth > 0 then
                 local branchX = 16 + (depth - 1) * branchGap
-                local centreY = y + math.floor(ROW_HEIGHT / 2)
-                rectangle(
-                    self.orderScroll.content,
-                    branchX,
-                    y,
-                    1,
-                    orderRow.isLast and math.floor(ROW_HEIGHT / 2) + 1 or ROW_HEIGHT,
-                    ProgressStyle.GROUP_BORDER
-                )
-                rectangle(
-                    self.orderScroll.content,
-                    branchX,
-                    centreY,
-                    10,
-                    1,
-                    ProgressStyle.GROUP_BORDER
-                )
+                local half = math.floor(ROW_HEIGHT / 2)
+                rectangle(content, branchX, y, 1, orderRow.isLast and half + 1 or ROW_HEIGHT, ProgressStyle.GROUP_BORDER)
+                rectangle(content, branchX, y + half, 10, 1, ProgressStyle.GROUP_BORDER)
             end
             labelX = 12 + depth * branchGap
         else
-            text(self.orderScroll.content, tostring(orderRow.index), 10, y, 34, ROW_HEIGHT, {
-                font = id.Font.MUSEO_SANS_13PT_BOLD,
-                colour = 0xF2C66DFF,
-                alignHorizontal = ui.AlignMode.CENTRE,
+            text(content, tostring(orderRow.index), 10, y, 34, ROW_HEIGHT, {
+                font = id.Font.MUSEO_SANS_13PT_BOLD, colour = 0xF2C66DFF, alignHorizontal = ui.AlignMode.CENTRE,
             })
         end
-        local labelWidth = rowWidth - labelX - 36
-        local label = UI.ClickableText(
-            self.orderScroll.content,
-            linkedQuest.name,
-            labelX,
-            y,
-            labelWidth,
-            ROW_HEIGHT,
-            {
-                font = id.Font.MUSEO_SANS_13PT_BOLD,
-                colour = linkedQuest.id == options.selectedID and 0xF2C66DFF
-                    or (complete and ProgressStyle.TEXT_COMPLETE or ProgressStyle.TEXT_NORMAL),
-                onScrollWheel = self.orderScroll._onScrollWheel,
-                action = function()
-                    if self.options.onSelect ~= nil then self.options.onSelect(linkedQuest.id) end
-                end,
-            }
-        )
+        local label = UI.ClickableText(content, linkedQuest.name, labelX, y, rowWidth - labelX - 36, ROW_HEIGHT, {
+            font = id.Font.MUSEO_SANS_13PT_BOLD,
+            colour = linkedQuest.id == options.selectedID and 0xF2C66DFF
+                or (complete and ProgressStyle.TEXT_COMPLETE or ProgressStyle.TEXT_NORMAL),
+            onScrollWheel = self.orderScroll._onScrollWheel,
+            action = function() if self.options.onSelect ~= nil then self.options.onSelect(linkedQuest.id) end end,
+        })
         self.orderEntries[#self.orderEntries + 1] = { questID = linkedQuest.id, root = label }
-        ProgressStyle.CompletionMark(
-            self.orderScroll.content,
-            rowWidth - 26,
-            y + math.floor((ROW_HEIGHT - 14) / 2),
-            complete
-        )
-        if complete then
-            ProgressStyle.Wedge(self.orderScroll.content, 1, y + 1, ROW_HEIGHT - 2):MoveToFront()
-        end
-        rectangle(
-            self.orderScroll.content,
-            0,
-            y + ROW_HEIGHT - 1,
-            rowWidth,
-            1,
-            ProgressStyle.ROW_DIVIDER
-        )
+        ProgressStyle.CompletionMark(content, rowWidth - 26, y + math.floor((ROW_HEIGHT - 14) / 2), complete)
+        if complete then ProgressStyle.Wedge(content, 1, y + 1, ROW_HEIGHT - 2):MoveToFront() end
+        rectangle(content, 0, y + ROW_HEIGHT - 1, rowWidth, 1, ProgressStyle.ROW_DIVIDER)
         y = y + ROW_HEIGHT
     end
-    if y > 0 then
-        rectangle(self.orderScroll.content, 0, 0, 1, y, ProgressStyle.GROUP_BORDER):MoveToFront()
-        rectangle(self.orderScroll.content, rowWidth - 1, 0, 1, y, ProgressStyle.GROUP_BORDER):MoveToFront()
-        rectangle(self.orderScroll.content, 0, y - 1, rowWidth, 1, ProgressStyle.GROUP_BORDER):MoveToFront()
-    end
+    frameColumn(content, rowWidth, y)
     self.orderScroll:SetContentHeight(math.max(scrollHeight, y))
 end
 
@@ -391,10 +208,8 @@ end
 
 function QuestDetailsPanel:Destroy()
     self:Clear()
-    if self.requirementCombo ~= nil then self.requirementCombo:Destroy() end
-    self.requirementCombo = nil
-    if self.root ~= nil then self.root:Destroy() end
-    self.root = nil
+    if self.requirementCombo ~= nil then self.requirementCombo:Destroy(); self.requirementCombo = nil end
+    if self.root ~= nil then self.root:Destroy(); self.root = nil end
 end
 
 return QuestDetailsPanel

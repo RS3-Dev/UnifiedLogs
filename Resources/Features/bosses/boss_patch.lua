@@ -1,4 +1,4 @@
--- Fetch boss catalogue additions published between plugin releases
+-- Download, validate, and save boss log updates published between plugin releases
 local Json = require("Resources/Lib/json")
 local Storage = require("Resources/Lib/storage")
 
@@ -70,7 +70,7 @@ function BossPatch.Decode(text)
     }
 end
 
--- Legacy payloads without version metadata still use content comparison.
+-- Check if two patches have the same version and revision number
 function BossPatch.SameVersion(left, right)
     return type(left) == "table" and type(right) == "table"
         and type(left.version) == "string" and math.type(left.revision) == "integer"
@@ -80,17 +80,21 @@ end
 -- Return the last saved patch, or an empty one
 function BossPatch.Current()
     if BossPatch.current == nil then
-        local saved = Storage.ReadStructured(STORAGE_KEY)
-        BossPatch.text = type(saved) == "table" and saved.text or nil
+        local text = Storage.ReadChunked(STORAGE_KEY)
+        if text == nil then
+            local saved = Storage.ReadStructured(STORAGE_KEY)
+            text = type(saved) == "table" and saved.text or nil
+        end
+        BossPatch.text = text
         BossPatch.current = BossPatch.Decode(BossPatch.text) or BossPatch.Decode('{"format":1}')
     end
     return BossPatch.current
 end
 
--- Read the persisted payload directly for diagnostics; do not use the in-memory patch
+-- Return the currently loaded patch details for the diagnostics window
 function BossPatch.StoredValues()
-    local saved = Storage.ReadStructured(STORAGE_KEY)
-    local text = type(saved) == "table" and saved.text or nil
+    BossPatch.Current()
+    local text = BossPatch.text
     local values, reason = nil, nil
     if type(text) == "string" and text ~= "" then
         values, reason = Json.Decode(text)
@@ -150,15 +154,17 @@ function BossPatch.Fetch(onChanged, onDone)
             return finish("Ignored an unreadable patch", onDone)
         end
         if BossPatch.SameVersion(BossPatch.Current(), patch) then return finish("Up to date", onDone) end
-        Storage.WriteStructured(STORAGE_KEY, { text = request.data })
         BossPatch.current, BossPatch.text = patch, request.data
+        Storage.WriteChunkedAsync(STORAGE_KEY, request.data)
         finish("Applied a new patch", onDone)
         onChanged()
     end)
     return true
 end
 
+-- Cancel any pending patch download or chunked save when the plugin shuts down
 function BossPatch.Shutdown()
+    Storage.CancelChunkedWrite(STORAGE_KEY)
     local request = BossPatch.request
     BossPatch.request = nil
     if request ~= nil then pcall(function() request:Cancel() end) end

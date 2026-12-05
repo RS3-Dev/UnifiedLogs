@@ -1,8 +1,12 @@
--- Coordinate services, events, navigation, and active pages
+-- Main plugin controller: manages windows, tabs, settings, hotkeys, and background services
 local UI = require("Resources/Shared/ui/components")
+local LoadingState = require("Resources/Shared/ui/loading_state")
 local FeatureLoader = require("Resources/Lib/feature_loader")
+local HoverPrefetch = require("Resources/Lib/hover_prefetch")
 local Settings = require("Resources/Lib/settings")
+local Storage = require("Resources/Lib/storage")
 local LauncherPanel = require("Resources/Shared/ui/launcher_panel")
+local SettingsPanel = require("Resources/Shared/ui/settings_panel")
 local AccountProgress = require("Resources/Lib/progress/account")
 local DateTimeFormat = require("Resources/Lib/date_time_format")
 local BossPatch = require("Resources/Features/bosses/boss_patch")
@@ -20,6 +24,7 @@ local NAV_HEIGHT = 58
 local PRIMARY_BUTTON_HEIGHT = 46
 local FEATURE_LOAD_EVENT = "unifiedlogs_feature_load"
 local CONTENT_EVENT = "unifiedlogs_content"
+local SETTINGS_EVENT = "unifiedlogs_settings"
 local KEY_EVENT = "unifiedlogs_open_logs_hotkey"
 local XP_REFRESH_EVENT = "unifiedlogs_xp_refresh"
 local XP_REFRESH_TICKS = 10
@@ -47,6 +52,7 @@ function App.new(registry)
     self.activeView = nil
     self.window = nil
     self.launcherView = nil
+    self.settingsView = nil
     self.xpClockPopup = nil
     self.otaValuesWindow = nil
     self.lastXPTrackerStatus = nil
@@ -59,6 +65,20 @@ function App.new(registry)
         function() self:RefreshAchievements() end,
         { viewport = true, isVisible = function() return self:IsLogsVisible() end }
     )
+    self.navPrefetch = HoverPrefetch.new({
+        delayTicks = 5,
+        cancelOnLeave = false,
+        isAllowed = function()
+            return self.dataReady and self:IsLogsVisible() and FeatureLoader.loadTask == nil
+        end,
+        start = function(sectionID)
+            if sectionID == self.state.activeSection then return nil end
+            if FeatureLoader.IsReady(self.registry, sectionID) then return nil end
+            FeatureLoader.LoadFeatureAsync(self.registry, sectionID, nil, { prefetch = true })
+            self:WatchFeatureLoader()
+            return nil
+        end,
+    })
     self.xpTracker = nil
     return self
 end
@@ -75,7 +95,16 @@ function App:FinishInitialLoad()
     return true
 end
 
-function App:SaveState() Settings.Save(self.state) end
+function App:SaveState()
+    Settings.Save(self.state)
+    self:SyncLauncherSection()
+end
+
+function App:SyncLauncherSection()
+    if self.launcherView ~= nil and self.launcherView.SetActiveSection ~= nil then
+        self.launcherView:SetActiveSection(self.state.activeSection, self.state.achievementTab)
+    end
+end
 
 -- Get sections visible in the current mode
 function App:VisibleSections()
@@ -86,6 +115,7 @@ end
 
 function App:BuildNavigation()
     if self.navigation == nil then return end
+    if self.navPrefetch ~= nil then self.navPrefetch:Cancel() end
     for _, button in ipairs(self.primaryButtons) do
         button:Destroy()
     end
@@ -111,6 +141,16 @@ function App:BuildNavigation()
             toggleable = false,
             hoverCursor = UI.NO_CURSOR,
         })
+        if button.root ~= nil and button.root.Subscribe ~= nil then
+            button.root:Subscribe(ui.Hook.ONMOUSEOVER, "unifiedlogs_nav_prefetch_hover", function()
+                if self.navPrefetch ~= nil then self.navPrefetch:Hover(sectionID) end
+                return true
+            end)
+            button.root:Subscribe(ui.Hook.ONMOUSELEAVE, "unifiedlogs_nav_prefetch_leave", function()
+                if self.navPrefetch ~= nil then self.navPrefetch:Leave(sectionID) end
+                return true
+            end)
+        end
         UI.Text(button.root, section.label, 8, 0, buttonWidth - 16, PRIMARY_BUTTON_HEIGHT, {
             font = id.Font.MUSEO_SANS_13PT_BOLD,
             colour = 0xF2C66DFF,
@@ -288,7 +328,7 @@ function App:CheckForBossPatchUpdate()
     return patch or descriptions
 end
 
--- Show exactly what is persisted, without fetching the OTA endpoint
+-- Show the active cached patch without fetching the OTA endpoint
 function App:ShowStoredBossPatchValues()
     local parent = self:EnsureWindowParent()
     if parent == nil then return false end
@@ -320,6 +360,7 @@ end
 function App:MountSection(sectionID)
     local feature = self.registry.byID[sectionID]
     if not self.dataReady or feature == nil or feature.CreatePage == nil then return false end
+    if self.navPrefetch ~= nil then self.navPrefetch:Cancel() end
     if self.state.activeSection == sectionID and self.activeView ~= nil then return true end
     self:DestroyActiveView()
     self.combatAchievementStateLoader:Shutdown()
@@ -329,8 +370,16 @@ function App:MountSection(sectionID)
     self:UpdateNavigationSelection(sectionID)
     self:SaveState()
     if not FeatureLoader.IsReady(self.registry, sectionID) then
-        self.loadingMessage =
-            UI.Text(self.window.content, "Loading...", 12, NAV_HEIGHT + 12, 500, 30)
+        local height = math.max(220, self.window.content.height - NAV_HEIGHT)
+        self.loadingMessage = LoadingState.new(self.window.content, {
+            x = 0,
+            y = NAV_HEIGHT,
+            width = self.window.content.width,
+            height = height,
+            title = "Loading " .. tostring(feature.label or sectionID) .. "...",
+            detail = "Preparing section data",
+            backdrop = false,
+        })
         FeatureLoader.LoadFeatureAsync(self.registry, sectionID, function(result, reason)
             if self.window == nil or ticket ~= self.mountVersion then return end
             if result ~= nil then
@@ -339,7 +388,11 @@ function App:MountSection(sectionID)
                 end
                 self:MountSection(sectionID)
             else
-                self.loadingMessage.content = "Unable to load this page."
+                if self.loadingMessage ~= nil and self.loadingMessage.SetError ~= nil then
+                    self.loadingMessage:SetError("Unable to load this page.")
+                elseif self.loadingMessage ~= nil then
+                    self.loadingMessage.content = "Unable to load this page."
+                end
                 log("unifiedlogs could not load ", sectionID, ": ", tostring(reason))
             end
         end)
@@ -373,8 +426,15 @@ function App:MountSection(sectionID)
         self.pageRoot = nil
         self.accountProgress:BeginScope()
         log("unifiedlogs could not build ", sectionID, ": ", tostring(view))
-        self.loadingMessage = UI.Text(self.window.content, "Unable to build this page.",
-            12, NAV_HEIGHT + 12, 500, 30)
+        self.loadingMessage = LoadingState.new(self.window.content, {
+            x = 0,
+            y = NAV_HEIGHT,
+            width = width,
+            height = height,
+            title = "Unable to build this page.",
+            backdrop = false,
+        })
+        self.loadingMessage:SetError("Unable to build this page.")
         return false
     end
     self.activeView = view
@@ -388,7 +448,7 @@ end
 function App:EnsureWindowParent(parent)
     if self.windowParent ~= nil then return self.windowParent end
     if parent == nil and ui ~= nil and ui.Interfaces ~= nil then
-        parent = ui.Interfaces:GetComponent(id.Component.TOPLEVEL_V2__PLUGIN_BUILD_LAYER_TOP)
+        parent = ui.Interfaces:GetComponent(id.Component.TOPLEVEL_V2__TELEMETRY_OVERLAY_LAYER)
     end
     if parent == nil then return nil end
     self.windowLayer = UI.RootLayer(parent)
@@ -410,6 +470,7 @@ function App:CreateWindow(windowParent)
         minWidth = 888,
         minHeight = 500,
         onClose = function()
+            if self.navPrefetch ~= nil then self.navPrefetch:Cancel() end
             self.combatAchievementStateLoader:Shutdown()
             if self.launcherView ~= nil then self.launcherView:SetLogsVisible(false) end
         end,
@@ -432,7 +493,7 @@ function App:Build()
     if self.window ~= nil then return true end
     if ui == nil or ui.Interfaces == nil then return false end
     local windowParent =
-        ui.Interfaces:GetComponent(id.Component.TOPLEVEL_V2__PLUGIN_BUILD_LAYER_TOP)
+        ui.Interfaces:GetComponent(id.Component.TOPLEVEL_V2__TELEMETRY_OVERLAY_LAYER)
     if windowParent == nil then return false end
     return self:CreateWindow(windowParent)
 end
@@ -465,6 +526,41 @@ function App:ToggleLogs()
     return self:OpenLogs()
 end
 
+-- Open the logs window directly to a chosen section and optional sub-tab.
+function App:OpenSection(sectionID, options)
+    if sectionID == nil or self.registry.byID[sectionID] == nil then return self:OpenLogs() end
+    local subTab
+    if options ~= nil then
+        if options.achievementTab ~= nil then
+            subTab = options.achievementTab
+        elseif options.preferAchievements and self.state.achievementTab == "quests" then
+            subTab = "overview"
+        end
+    end
+    local tabChanged = false
+    if sectionID == "achievements" and subTab ~= nil and self.state.achievementTab ~= subTab then
+        self.state.achievementTab = subTab
+        tabChanged = true
+    end
+    local sectionChanged = self.state.activeSection ~= sectionID
+    if self.window == nil or not self.dataReady then
+        self.state.activeSection = sectionID
+        if sectionChanged or tabChanged then self:SaveState() end
+    elseif tabChanged then
+        self:SaveState()
+    end
+    if not self:OpenLogs() then return false end
+    if self.dataReady then
+        if sectionChanged or self.activeView == nil then
+            self:MountSection(sectionID)
+        elseif tabChanged and self.activeView ~= nil and self.activeView.SetMode ~= nil then
+            self.activeView:SetMode(self.state.achievementTab)
+        end
+    end
+    self:SyncLauncherSection()
+    return true
+end
+
 -- Toggle the logs when a key press completes the open keybind
 function App:OnKeyDown(event)
     if event == nil or event.isRepeat or Keyboard.IsBlocked() then return end
@@ -474,16 +570,37 @@ function App:OnKeyDown(event)
     end
 end
 
+-- Build the quick-navigation panel shown in the plugin's ribbon slot
 function App:CreateContentLayer(parent)
     if self.launcherView ~= nil then self.launcherView:Destroy() end
     self.launcherView = LauncherPanel.new(parent, {
-        onToggleLogs = function() self:ToggleLogs() end,
         logsVisible = self:IsLogsVisible(),
-        openLogsHotkey = self.state.openLogsHotkey,
-        onOpenLogsHotkeyChange = function(value)
-            self.state.openLogsHotkey = value
+        activeSection = self.state.activeSection,
+        achievementTab = self.state.achievementTab,
+        onToggleLogs = function() self:ToggleLogs() end,
+        onOpenSection = function(sectionID, subOptions) self:OpenSection(sectionID, subOptions) end,
+    })
+end
+
+-- Build the settings panel shown when the user opens this plugin's settings gear
+function App:CreateSettingsLayer(parent)
+    if self.settingsView ~= nil then self.settingsView:Destroy() end
+    local function updateSetting(key, transform, viewMethod, filter)
+        return function(value)
+            local nextValue = transform and transform(value) or value
+            self.state[key] = nextValue
             self:SaveState()
-        end,
+            if self.activeView ~= nil and viewMethod ~= nil and (filter == nil or filter()) then
+                local fn = self.activeView[viewMethod]
+                if fn ~= nil then fn(self.activeView, nextValue) end
+            end
+        end
+    end
+    local toBool = function(value) return value == true end
+    local toOrder = function(value) return value == "tree" and "tree" or "linear" end
+    self.settingsView = SettingsPanel.new(parent, {
+        openLogsHotkey = self.state.openLogsHotkey,
+        onOpenLogsHotkeyChange = updateSetting("openLogsHotkey"),
         showPersonalBests = self.state.showPersonalBests ~= false,
         enableGreenLog = self.state.enableGreenLog,
         onEnableGreenLogChange = function(enabled)
@@ -501,63 +618,43 @@ function App:CreateContentLayer(parent)
         enableXPLogs = self.state.enableXPLogs == true,
         dateFormat = self.state.dateFormat,
         timeFormat = self.state.timeFormat,
-        onShowPersonalBestsChange = function(visible)
-            self.state.showPersonalBests = visible == true
-            self:SaveState()
-            if self.activeView ~= nil and self.activeView.SetShowPersonalBests ~= nil then
-                self.activeView:SetShowPersonalBests(self.state.showPersonalBests)
-            end
-        end,
-        onQuestUseCumulativeRequirementsChange = function(enabled)
-            self.state.questUseCumulativeRequirements = enabled == true
-            self:SaveState()
-            if self.activeView ~= nil and self.activeView.SetCumulativeRequirements ~= nil then
-                self.activeView:SetCumulativeRequirements(self.state.questUseCumulativeRequirements)
-            end
-        end,
+        onShowPersonalBestsChange = updateSetting("showPersonalBests", toBool, "SetShowPersonalBests"),
+        onQuestUseCumulativeRequirementsChange = updateSetting(
+            "questUseCumulativeRequirements", toBool, "SetCumulativeRequirements"
+        ),
         onQuestOrderViewChange = function(value)
-            self.state.questOrderView = value == "tree" and "tree" or "linear"
+            self.state.questOrderView = toOrder(value)
             self:SaveState()
-            if (self.state.activeSection == "quests" or self.state.activeSection == "achievements" and self.state.achievementTab == "quests") and self.activeView ~= nil then
-                if self.activeView.SetQuestOrderView then self.activeView:SetQuestOrderView(self.state.questOrderView)
-                else self.activeView:SetOrderView(self.state.questOrderView) end
+            local onQuests = self.state.activeSection == "quests"
+                or (self.state.activeSection == "achievements" and self.state.achievementTab == "quests")
+            if onQuests and self.activeView ~= nil then
+                local fn = self.activeView.SetQuestOrderView or self.activeView.SetOrderView
+                if fn ~= nil then fn(self.activeView, self.state.questOrderView) end
             end
         end,
-        onAchievementOrderViewChange = function(value)
-            self.state.achievementOrderView = value == "tree" and "tree" or "linear"
-            self:SaveState()
-            if self.state.activeSection == "achievements" and self.activeView ~= nil then
-                self.activeView:SetOrderView(self.state.achievementOrderView)
-            end
-        end,
+        onAchievementOrderViewChange = updateSetting("achievementOrderView", toOrder, "SetOrderView", function()
+            return self.state.activeSection == "achievements"
+        end),
         onEnableXPLogsChange = function(enabled) self:SetXPLogsEnabled(enabled) end,
         showOTAControls = BossPatch.HasAccess(),
         onCheckForUpdate = function() self:CheckForBossPatchUpdate() end,
         onShowOTAValues = function() self:ShowStoredBossPatchValues() end,
-        onDateFormatChange = function(value)
-            self.state.dateFormat = DateTimeFormat.NormalizeDate(value)
-            self:SaveState()
-            if self.activeView ~= nil and self.activeView.SetDateFormat ~= nil then
-                self.activeView:SetDateFormat(self.state.dateFormat)
-            end
-        end,
-        onTimeFormatChange = function(value)
-            self.state.timeFormat = DateTimeFormat.NormalizeTime(value)
-            self:SaveState()
-            if self.activeView ~= nil and self.activeView.SetTimeFormat ~= nil then
-                self.activeView:SetTimeFormat(self.state.timeFormat)
-            end
-        end,
+        onDateFormatChange = updateSetting("dateFormat", DateTimeFormat.NormalizeDate, "SetDateFormat"),
+        onTimeFormatChange = updateSetting("timeFormat", DateTimeFormat.NormalizeTime, "SetTimeFormat"),
     })
 end
 
 -- Start the plugin application
 function App:Start()
+    Storage.StartPump()
+    self.accountProgress:StartListening()
     Event.Logic.Subscribe(PLAYER_EVENT, function()
         if not Settings.RefreshPlayer(self.state) then return end
+        if self.launcherView ~= nil and self.launcherView.RefreshStats ~= nil then
+            self.launcherView:RefreshStats()
+        end
         if self.xpTracker ~= nil then self.xpTracker:RefreshClock() end
-        self.accountProgress.values = {}
-        self.accountProgress.resolved = {}
+        self.accountProgress:ClearCache()
         for _, record in ipairs(self.registry.byID.combat_achievements.records) do
             record.progress, record.complete = nil, nil
         end
@@ -570,6 +667,12 @@ function App:Start()
         CONTENT_EVENT,
         function(event) self:CreateContentLayer(event.component) end
     )
+    if Event.SettingsLayerReady ~= nil then
+        Event.SettingsLayerReady.Subscribe(
+            SETTINGS_EVENT,
+            function(event) self:CreateSettingsLayer(event.component) end
+        )
+    end
     Event.KeyDown.Subscribe(KEY_EVENT, function(event) self:OnKeyDown(event) end)
     if self.state.enableXPLogs == true then self:EnsureXPTracker():Start() end
     FeatureLoader.LoadFeatureAsync(
@@ -593,14 +696,19 @@ end
 
 -- Stop app
 function App:Shutdown()
+    if self.navPrefetch ~= nil then self.navPrefetch:Destroy() end
     Event.Logic.Unsubscribe(PLAYER_EVENT)
     BossPatch.Shutdown()
     CombatDescriptions.Shutdown()
+    Storage.Shutdown()
     FeatureLoader.Shutdown()
     Event.Logic.Unsubscribe(FEATURE_LOAD_EVENT)
     Event.Logic.Unsubscribe(XP_REFRESH_EVENT)
     self.xpRefreshScheduled = false
     Event.ContentLayerReady.Unsubscribe(CONTENT_EVENT)
+    if Event ~= nil and Event.SettingsLayerReady ~= nil then
+        Event.SettingsLayerReady.Unsubscribe(SETTINGS_EVENT)
+    end
     Event.KeyDown.Unsubscribe(KEY_EVENT)
     if self.xpTracker ~= nil then self.xpTracker:Shutdown() end
     self.combatAchievementStateLoader:Shutdown()
@@ -619,12 +727,14 @@ function App:Shutdown()
     if self.navigation ~= nil then self.navigation:Destroy() end
     if self.window ~= nil then self.window:Destroy() end
     if self.launcherView ~= nil then self.launcherView:Destroy() end
+    if self.settingsView ~= nil then self.settingsView:Destroy() end
     self.navigation = nil
     self.window = nil
     if self.windowLayer ~= nil then self.windowLayer:Destroy() end
     self.windowLayer = nil
     self.windowParent = nil
     self.launcherView = nil
+    self.settingsView = nil
 end
 
 return App

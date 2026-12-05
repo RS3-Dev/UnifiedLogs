@@ -8,6 +8,7 @@ local CollectorCollectionEntries = require("Resources/Features/archaeology/colle
 local CollectorCollectionList = require("Resources/Features/archaeology/collector_collection_list")
 local ProgressStyle = require("Resources/Shared/ui/progress_style")
 local Preparer = require("Resources/Shared/collections/collection_preparer")
+local LoadingState = require("Resources/Shared/ui/loading_state")
 
 local SIDEBAR_WIDTH = SidebarLayout.SIDEBAR_WIDTH
 
@@ -23,10 +24,13 @@ function CollectorCollectionsTab.new(parent, options)
     self.ledger = CollectorCollectionList.new(self.workspace, {
         y = 46,
         emptyMessage = options.emptyMessage,
+        objectCache = options.objectCache,
         onVisibleRecords = function(records)
             if self.preparer == nil then return end
             self.preparer.visible = {}
+            self.visibleRecordSet = {}
             for _, record in ipairs(records) do
+                self.visibleRecordSet[record] = true
                 local job = self.jobsByRecord[record]
                 if job then self.preparer.visible[#self.preparer.visible + 1] = job end
             end
@@ -91,6 +95,7 @@ function CollectorCollectionsTab:RebuildRows(preserveScroll)
         return
     end
     if self.preparer then self.preparer:Stop(); self.preparer = nil end
+    if self.loadingState ~= nil then self.loadingState:Destroy(); self.loadingState = nil end
     if self.options.progress then self.options.progress.viewport = false end
     if ProgressStyle.greenLogEnabled then self:RebuildSidebar(true) end
     local data =
@@ -103,7 +108,7 @@ function CollectorCollectionsTab:RebuildRows(preserveScroll)
     self.ledger:SetData(data, preserveScroll)
 end
 
--- Keep collection metadata while completion variables load around the viewport.
+-- Show collector names right away while completion checks finish loading on screen
 function CollectorCollectionsTab:RebuildDeferred(preserveScroll)
     if self.preparer then self.preparer:Stop() end
     self.options.progress.viewport = true
@@ -126,29 +131,53 @@ function CollectorCollectionsTab:RebuildDeferred(preserveScroll)
     self.summary.content = "Loading..."
     self.ledger:SetData(self.collectorData, preserveScroll)
     self:RefreshDeferredProgress()
+    self:UpdateLoadingOverlay()
     self.preparer:Start()
 end
 
+function CollectorCollectionsTab:UpdateLoadingOverlay()
+    local show = self.preparer ~= nil and not self.preparer:HasVisiblePrepared()
+    self.loadingState = LoadingState.Sync(self.loadingState, show, self.workspace, {
+        x = 0, y = 46, width = self.workspace.width, height = math.max(120, self.workspace.height - 46),
+        title = "Loading collections...", detail = "Reading collector progress",
+    })
+end
+
 function CollectorCollectionsTab:RefreshDeferredProgress()
-    local complete = 0
+    local complete, visibleChanged = 0, false
+    local visibleSet = self.visibleRecordSet
     for _, group in ipairs(self.collectorData.groups) do
+        local prevComplete, prevPending = group.complete, group.pending
         group.complete, group.pending = 0, false
+        local hasVisible = false
         for _, entry in ipairs(group.entries) do
             local job = self.jobsByRecord[entry.record]
-            entry.complete = self.preparer.complete[entry.record] == true
+            local nextComplete = self.preparer.complete[entry.record] == true
+            if visibleSet and visibleSet[entry.record] then
+                hasVisible = true
+                if entry.complete ~= nextComplete then visibleChanged = true end
+            end
+            entry.complete = nextComplete
             if entry.complete then group.complete = group.complete + 1; complete = complete + 1 end
             if not job.loaded then group.pending = true end
+        end
+        if (hasVisible or visibleSet == nil) and (prevComplete ~= group.complete or prevPending ~= group.pending) then
+            visibleChanged = true
         end
     end
     self.summary.content = self.preparer.pending > 0 and "Loading..."
         or tostring(complete) .. "/" .. tostring(self.collectorData.total)
-    self.ledger.renderedRangeKey = nil
-    self.ledger:Refresh()
+    if visibleChanged then
+        self.ledger.renderedRangeKey = nil
+        self.ledger:Refresh()
+    end
+    self:UpdateLoadingOverlay()
     if self.preparer.pending == 0 and ProgressStyle.greenLogEnabled then self:RebuildSidebar(true) end
 end
 
 function CollectorCollectionsTab:Destroy()
     if self.preparer then self.preparer:Stop(); self.preparer = nil end
+    if self.loadingState ~= nil then self.loadingState:Destroy(); self.loadingState = nil end
     if self.ledger ~= nil then self.ledger:Destroy() end
     self.ledger = nil
     if self.sidebarList ~= nil then self.sidebarList:Destroy() end

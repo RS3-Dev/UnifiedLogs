@@ -1,11 +1,13 @@
 -- Render the achievements page
 local UI = require("Resources/Shared/ui/components")
 local LazyTabs = require("Resources/Shared/ui/sidebar_pages")
+local HoverPrefetch = require("Resources/Lib/hover_prefetch")
 local CapeRequirements = require("Resources/Features/achievements/cape_requirements")
 local CapeRequirementsView = require("Resources/Features/achievements/cape_requirements_view")
 
 local AchievementsPage = {}
 AchievementsPage.__index = AchievementsPage
+local SNAPSHOT_CACHE = setmetatable({}, { __mode = "k" })
 
 function AchievementsPage.new(parent, options)
     local self = setmetatable({}, AchievementsPage)
@@ -15,12 +17,35 @@ function AchievementsPage.new(parent, options)
     self.keys = options.stateKeys or { mode = "achievementMode", search = "achievementRequirementSearch",
         filter = "achievementRequirementFilter" }
     self.activeView = nil
-    self.snapshot = self:NewSnapshot()
+    self.snapshot, self.snapshotReused = self:AcquireSnapshot()
     self.searchDirty = false
     self.root = UI.ContentLayer(parent)
     self.root:SetPos(options.x or 0, options.y or 0)
     self.root:SetSize(options.width, options.height)
     self.root.clickthrough = true
+
+    if self.options.asyncBuild then
+        self.prefetch = HoverPrefetch.new({
+            delayTicks = 6,
+            cancelOnLeave = true,
+            isAllowed = function()
+                if self.options.isVisible ~= nil and not self.options.isVisible() then return false end
+                if self.activeView ~= nil and self.activeView.graphBuilder ~= nil then return false end
+                return true
+            end,
+            start = function(modeID)
+                if modeID == self.state[self.keys.mode] then return nil end
+                local mode = self.tabHost ~= nil and self.tabHost:Mode(modeID) or nil
+                if mode == nil or mode.cape == nil then return nil end
+                if self.snapshot ~= nil and self.snapshot.built ~= nil and self.snapshot.built[mode.cape] ~= nil then
+                    return nil
+                end
+                return CapeRequirements.BuildAsync(mode.cape, self.snapshot, {
+                    isVisible = self.options.isVisible,
+                })
+            end,
+        })
+    end
 
     self.isBuilding = true
     self.tabHost = LazyTabs.new(
@@ -30,24 +55,61 @@ function AchievementsPage.new(parent, options)
         function(_, _, modeID)
             if self.isBuilding then return end
             self:SetMode(modeID, false)
-        end
+        end,
+        self.prefetch ~= nil and {
+            onHover = function(modeID) self.prefetch:Hover(modeID) end,
+            onHoverLeave = function(modeID) self.prefetch:Leave(modeID) end,
+        } or nil
     )
     self.tabHost.shell.sidebarTitle.content = options.sidebarTitle or "CAPES"
     self.tabs = self.tabHost.tabs
     self.isBuilding = false
     self:SetMode(self.state[self.keys.mode], true)
+    if self.snapshotReused and self.snapshot.Refresh then self.snapshot:Refresh() end
     return self
 end
 
--- Update cached progress in small batches without rebuilding the native page.
-function AchievementsPage:NewSnapshot()
+-- Reuse cached requirement graphs and states per character while refreshing quietly in the background.
+function AchievementsPage:AcquireSnapshot()
+    local onChanged = function()
+        if self.activeView == nil then return end
+        if self.activeView.RefreshProgress ~= nil then
+            self.activeView:RefreshProgress()
+        else
+            self.activeView:ApplyFilters(true)
+        end
+    end
+    local owner = self.options.cacheOwner
+    local namespace = config and config.Achievement
+    if owner ~= nil and namespace ~= nil then
+        local byNamespace = SNAPSHOT_CACHE[owner]
+        if byNamespace == nil then
+            byNamespace = setmetatable({}, { __mode = "k" })
+            SNAPSHOT_CACHE[owner] = byNamespace
+        end
+        local byPlayer = byNamespace[namespace]
+        if byPlayer == nil then
+            byPlayer = {}
+            byNamespace[namespace] = byPlayer
+        end
+        local playerKey = tostring(self.options.playerID or "unknown")
+        local cached = byPlayer[playerKey]
+        if cached ~= nil then
+            cached:SetCallbacks(self.options.isVisible, onChanged)
+            cached:Wake()
+            return cached, true
+        end
+        local created = CapeRequirements.NewSnapshot({
+            isVisible = self.options.isVisible,
+            onChanged = onChanged,
+        })
+        byPlayer[playerKey] = created
+        return created, false
+    end
     return CapeRequirements.NewSnapshot({
         isVisible = self.options.isVisible,
-        onChanged = function()
-            if self.activeView == nil then return end
-            self.activeView:ApplyFilters(true)
-        end,
-    })
+        onChanged = onChanged,
+    }), false
 end
 
 -- Save search
@@ -71,6 +133,7 @@ function AchievementsPage:SetMode(modeID, force)
             height = page.height,
             cape = mode.cape,
             isVisible = self.options.isVisible,
+            asyncBuild = self.options.asyncBuild,
             snapshot = self.snapshot,
             orderView = self.options.orderView or self.state.achievementOrderView,
             filterMode = self.state[self.keys.filter],
@@ -86,6 +149,7 @@ function AchievementsPage:SetMode(modeID, force)
             end,
         })
     end))
+    if self.prefetch ~= nil then self.prefetch:Cancel() end
     self.options.saveState()
 end
 
@@ -99,13 +163,19 @@ function AchievementsPage:SetOrderView(value)
 end
 
 function AchievementsPage:RefreshAccountState()
-    if self.snapshot.Stop then self.snapshot:Stop() end
-    self.snapshot = self:NewSnapshot()
-    self:SetMode(self.state[self.keys.mode], true)
+    if self.snapshot.Refresh then
+        self.snapshot:Refresh()
+    else
+        if self.snapshot.Stop then self.snapshot:Stop() end
+        self.snapshot = select(1, self:AcquireSnapshot())
+        self:SetMode(self.state[self.keys.mode], true)
+    end
 end
 
 function AchievementsPage:Destroy()
+    if self.prefetch ~= nil then self.prefetch:Destroy(); self.prefetch = nil end
     if self.snapshot.Stop then self.snapshot:Stop() end
+    if self.snapshot.SetCallbacks then self.snapshot:SetCallbacks(nil, nil) end
     self:PersistSearch()
     if self.tabHost ~= nil then self.tabHost:Destroy() end
     if self.root ~= nil then self.root:Destroy() end

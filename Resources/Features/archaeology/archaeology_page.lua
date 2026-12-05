@@ -53,7 +53,7 @@ function ArchaeologyPage:SetMode(modeID, force)
                 height = page.height,
                 data = mode.data,
                 selected = self.state.selectedMysterySite,
-                getValue = GameData.TrackingValue,
+                getValue = function(reference) return self.options.progress:GetValue(reference) end,
                 deferCollections = self.options.deferCollections,
                 progress = self.options.progress,
                 isVisible = self.options.isVisible,
@@ -64,14 +64,16 @@ function ArchaeologyPage:SetMode(modeID, force)
                 end,
             })
         elseif mode.id == "collectors" then
+            mode.data.objectCache = mode.data.objectCache or setmetatable({}, { __mode = "k" })
             return CollectorCollectionsTab.new(page, {
                 width = page.width,
                 height = page.height,
                 records = mode.data.records,
                 selected = self.state.selectedCollector,
-                getValue = GameData.TrackingValue,
+                getValue = function(reference) return self.options.progress:GetValue(reference) end,
                 deferCollections = self.options.deferCollections,
                 progress = self.options.progress,
+                objectCache = mode.data.objectCache,
                 isVisible = self.options.isVisible,
                 readValue = function(reference) return self.options.progress:ReadValueNow(reference) end,
                 emptyMessage = "No collector records were supplied by the current manifest.",
@@ -81,6 +83,7 @@ function ArchaeologyPage:SetMode(modeID, force)
                 end,
             })
         elseif mode.id == "relics" then
+            mode.data.objectCache = mode.data.objectCache or setmetatable({}, { __mode = "k" })
             return RelicsTab.new(page, {
                 width = page.width,
                 height = page.height,
@@ -88,6 +91,7 @@ function ArchaeologyPage:SetMode(modeID, force)
                 selected = self.state.selectedRelicCategory,
                 deferCollections = self.options.deferCollections,
                 progress = self.options.progress,
+                objectCache = mode.data.objectCache,
                 isVisible = self.options.isVisible,
                 readValue = function(reference) return self.options.progress:ReadValueNow(reference) end,
                 onStateChange = function(selected)

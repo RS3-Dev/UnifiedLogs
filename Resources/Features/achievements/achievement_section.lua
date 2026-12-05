@@ -23,6 +23,8 @@ function Page.new(parent, context, feature)
         return require("Resources/Features/achievements/achievements_page").new(mount, {
             width = mount.width, height = mount.height, section = feature,
             state = child.state, saveState = child.saveState, isVisible = child.isVisible,
+            asyncBuild = child.deferCollections,
+            cacheOwner = child.state, playerID = child.state.playerID,
         })
     end)
     local setOrder = section.SetOrderView
