@@ -1,6 +1,7 @@
 -- Render the achievement guide panel
 local UI = require("Resources/Shared/ui/components")
 local ProgressStyle = require("Resources/Shared/ui/progress_style")
+local FrameBudget = require("Resources/Lib/frame_budget")
 
 local AchievementGuidePanel = {}
 AchievementGuidePanel.__index = AchievementGuidePanel
@@ -101,7 +102,7 @@ function AchievementGuidePanel:RefreshRows()
     local width = math.max(120, math.min(self.scroll.content.width, self.scroll.width - SCROLLBAR_GUTTER))
     self.visibleEntries = {}
     while #self.rowPool < needed do
-        local root = UI.ContentLayer(self.scroll.content)
+        local root = UI.NewComponent(ui.Layer, self.scroll.content)
         root:SetSize(width, ROW_HEIGHT)
         root.clickthrough = true
         local slot = { root = root }
@@ -157,28 +158,36 @@ function AchievementGuidePanel:StartProgress()
     for _, entry in ipairs(self.guide.entries) do if entry.loaded == false then pending = true; break end end
     if not pending then return end
     local cursor = 1
+    FrameBudget.Acquire(self)
     Event.Logic.Subscribe(event, function()
         if self.stopped or self.options.isVisible and not self.options.isVisible() then return end
+        local visibleLimit = FrameBudget.Scale(16, 4)
+        local bgLimit = FrameBudget.Scale(24, 4)
+        if visibleLimit == 0 and bgLimit == 0 then return end
         local read = 0
         local function update(entry)
             if entry.loaded ~= false then return end
             entry.complete, entry.loaded = entry.resolve(), true
             read = read + 1
         end
-        for _, entry in ipairs(self.visibleEntries) do if read >= 8 then break end; update(entry) end
+        for _, entry in ipairs(self.visibleEntries) do if read >= visibleLimit then break end; update(entry) end
         local background = 0
-        while cursor <= #self.guide.entries and background < 4 do
+        while cursor <= #self.guide.entries and background < bgLimit do
             local entry = self.guide.entries[cursor]
             cursor = cursor + 1
             if entry.loaded == false then update(entry); background = background + 1 end
         end
-        if cursor > #self.guide.entries then Event.Logic.Unsubscribe(event) end
+        if cursor > #self.guide.entries then
+            FrameBudget.Release(self)
+            Event.Logic.Unsubscribe(event)
+        end
         if read > 0 then self:UpdateProgress(); self:RefreshRows() end
     end)
 end
 
 function AchievementGuidePanel:Destroy()
     self.stopped = true
+    FrameBudget.Release(self)
     if self.progressEvent then Event.Logic.Unsubscribe(self.progressEvent) end
     if self.scroll ~= nil then self.scroll:Destroy() end
     if self.root ~= nil then self.root:Destroy() end

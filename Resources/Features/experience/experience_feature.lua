@@ -5,8 +5,7 @@ local Feature = {
     modes = {
         { id = "notice", label = "Read First" },
         { id = "overall", label = "Overall" },
-        { id = "skills", label = "Skills" },
-        { id = "danger", label = "Danger" },
+        { id = "danger", label = "Delete Data" },
     },
 }
 

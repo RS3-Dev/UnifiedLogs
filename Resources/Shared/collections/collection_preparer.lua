@@ -1,9 +1,15 @@
 -- Prepare visible collection entries first, with bounded work for aggregate totals.
 local Entries = require("Resources/Shared/collections/collection_entries")
 local GameData = require("Resources/Lib/game_data")
+local FrameBudget = require("Resources/Lib/frame_budget")
 local Preparer = {}
 Preparer.__index = Preparer
 local nextID = 0
+
+local DEFAULT_VISIBLE_BUDGET = 16
+local COLLECTION_VISIBLE_BUDGET = 24
+local DEFAULT_BACKGROUND_BUDGET = 24
+local DEFAULT_CACHED_BUDGET = 128
 
 function Preparer.new(options)
     nextID = nextID + 1
@@ -18,7 +24,7 @@ function Preparer.Collection(options, onChanged, cache)
     cache = cache or options.objectCache or {}
     settings.getValue = options.readValue or options.getValue or function(name) return progress:ReadValueNow(name) end
     settings.isCollected = options.isCollected or function(entry, value) return progress:IsCollected(entry, value) end
-    settings.stateOnly, settings.visibleBudget, settings.onChanged = true, 32, onChanged
+    settings.stateOnly, settings.visibleBudget, settings.onChanged = true, COLLECTION_VISIBLE_BUDGET, onChanged
     settings.isCached = progress and function(entry)
         local resolved = progress.resolved or {}
         return resolved[entry.v] and (not entry.storedVariable or resolved[entry.storedVariable])
@@ -78,6 +84,7 @@ end
 function Preparer:Stop()
     Event.Logic.Unsubscribe(self.event)
     self.running = false
+    FrameBudget.Release(self)
 end
 
 function Preparer:HasVisibleWork()
@@ -85,9 +92,18 @@ function Preparer:HasVisibleWork()
     return false
 end
 
+function Preparer:HasVisiblePrepared()
+    if #self.visible == 0 then return true end
+    for _, job in ipairs(self.visible) do
+        if job.visualLoaded then return true end
+    end
+    return false
+end
+
 function Preparer:Start()
     if self.running or self.pending == 0 and not self:HasVisibleWork() then return end
     self.running = true
+    FrameBudget.Acquire(self)
     Event.Logic.Subscribe(self.event, function() self:Tick() end)
 end
 
@@ -129,8 +145,12 @@ function Preparer:Tick()
         if job.row then job.row.revision = (job.row.revision or 0) + 1 end
         read = read + 1
     end
+    local visibleBudget = FrameBudget.Scale(self.options.visibleBudget or DEFAULT_VISIBLE_BUDGET, 4)
+    local backgroundBudget = FrameBudget.Scale(self.options.backgroundBudget or DEFAULT_BACKGROUND_BUDGET, 4)
+    local cachedBudget = self.options.cachedBudget or DEFAULT_CACHED_BUDGET
+    if visibleBudget == 0 and backgroundBudget == 0 then return end
     for _, job in ipairs(self.visible) do
-        if read >= (self.options.visibleBudget or 8) then break end
+        if read >= visibleBudget then break end
         prepare(job, true)
     end
     local background, cached = 0, 0
@@ -139,10 +159,10 @@ function Preparer:Tick()
         if not job.loaded then
             local known = self.options.isCached and self.options.isCached(job.entry)
             if known then
-                if cached >= 128 then break end
+                if cached >= cachedBudget then break end
                 cached = cached + 1
             else
-                if background >= 4 then break end
+                if background >= backgroundBudget then break end
                 background = background + 1
             end
             prepare(job, false)

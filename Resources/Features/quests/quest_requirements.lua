@@ -7,17 +7,22 @@ QuestRequirements.STATUS_ORDER = {
     complete = 3,
 }
 
+local function lookupQuest(quests, questID) return quests.FromID(questID) end
+local function readFinished(quest) return quest.hasFinishedQuest end
+local function readStarted(quest) return quest.hasStartedQuest end
+
 -- Resolve a quest object
 local function questObject(questID)
-    if config == nil or config.Quest == nil or config.Quest.FromID == nil then return nil end
-    local ok, quest = pcall(function() return config.Quest.FromID(questID) end)
+    local quests = config ~= nil and config.Quest or nil
+    if quests == nil or quests.FromID == nil then return nil end
+    local ok, quest = pcall(lookupQuest, quests, questID)
     return ok and quest or nil
 end
 
 function QuestRequirements.IsFinished(questID)
     local quest = questObject(questID)
     if quest == nil then return false end
-    local ok, finished = pcall(function() return quest.hasFinishedQuest end)
+    local ok, finished = pcall(readFinished, quest)
     return ok and finished == true
 end
 
@@ -25,9 +30,9 @@ end
 function QuestRequirements.Status(questID)
     local quest = questObject(questID)
     if quest == nil then return "incomplete" end
-    local finishedOk, finished = pcall(function() return quest.hasFinishedQuest end)
+    local finishedOk, finished = pcall(readFinished, quest)
     if finishedOk and finished == true then return "complete" end
-    local startedOk, started = pcall(function() return quest.hasStartedQuest end)
+    local startedOk, started = pcall(readStarted, quest)
     if startedOk and started == true then return "started" end
     return "incomplete"
 end

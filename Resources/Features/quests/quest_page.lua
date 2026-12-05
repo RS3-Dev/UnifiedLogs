@@ -6,10 +6,15 @@ local QuestRequirements = require("Resources/Features/quests/quest_requirements"
 local QuestDetailsPanel = require("Resources/Features/quests/quest_details_panel")
 local SkillIcons = require("Resources/Shared/skills/skill_icons")
 local UI = require("Resources/Shared/ui/components")
+local LoadingState = require("Resources/Shared/ui/loading_state")
+local FrameBudget = require("Resources/Lib/frame_budget")
 local SidebarLayout = require("Resources/Shared/ui/sidebar_layout")
 local SidebarList = require("Resources/Shared/ui/sidebar_list")
 
 local MENU_EVENT = "unifiedlogs_quest_menu"
+local SCAN_EVENT = "unifiedlogs_quest_status_scan"
+local SCAN_BATCH = 24
+local STATUS_CACHE = setmetatable({}, { __mode = "k" })
 
 local SIDEBAR_WIDTH = 250
 local WORKSPACE_X = SIDEBAR_WIDTH + 8
@@ -219,12 +224,100 @@ function QuestPage.new(parent, options)
             self:RebuildDetail()
         end,
     })
-    self:RebuildList(false)
-    self:RebuildDetail()
+    self.statusCache, self.statusCacheReady = self:AcquireStatusCache()
+    if self.options.deferCollections and not self.statusCacheReady and #self.records > 0 then
+        self:StartAsyncStatusScan()
+    else
+        self:RebuildList(false)
+        self:RebuildDetail()
+    end
     if Event ~= nil and Event.MiniMenuReady ~= nil then
         Event.MiniMenuReady.Subscribe(MENU_EVENT, function(event) self:AddMiniMenuEntries(event) end)
     end
     return self
+end
+
+function QuestPage:AcquireStatusCache()
+    local owner = self.options.cacheOwner
+    local questConfig = config and config.Quest
+    if owner == nil or questConfig == nil then return nil, false end
+    local byConfig = STATUS_CACHE[owner]
+    if byConfig == nil then
+        byConfig = setmetatable({}, { __mode = "k" })
+        STATUS_CACHE[owner] = byConfig
+    end
+    local byPlayer = byConfig[questConfig]
+    if byPlayer == nil then
+        byPlayer = {}
+        byConfig[questConfig] = byPlayer
+    end
+    local playerKey = tostring(self.options.playerID or "unknown")
+    local cached = byPlayer[playerKey]
+    if cached ~= nil and cached.count == #self.records then
+        return cached.statuses, cached.ready == true
+    end
+    local entry = { statuses = {}, count = #self.records, ready = false }
+    byPlayer[playerKey] = entry
+    self.statusCacheEntry = entry
+    return entry.statuses, false
+end
+
+function QuestPage:StopAsyncStatusScan()
+    if self.scanRunning then
+        self.scanRunning = false
+        FrameBudget.Release(self)
+        Event.Logic.Unsubscribe(SCAN_EVENT)
+    end
+    if self.loadingState ~= nil then
+        self.loadingState:Destroy()
+        self.loadingState = nil
+    end
+end
+
+-- Populate quest statuses in small per-tick slices so opening Quests never freezes the game.
+function QuestPage:StartAsyncStatusScan()
+    self:StopAsyncStatusScan()
+    local total = #self.records
+    self.statusCache = self.statusCache or {}
+    self.loadingState = LoadingState.new(self.workspace, {
+        x = 0,
+        y = 0,
+        width = self.workspace.width,
+        height = self.workspace.height,
+        title = "Loading quests...",
+        detail = "0 / " .. tostring(total),
+        backdrop = true,
+    })
+    self.loadingState:SetProgress(0, total)
+    local cursor = 1
+    self.scanRunning = true
+    FrameBudget.Acquire(self)
+    Event.Logic.Unsubscribe(SCAN_EVENT)
+    Event.Logic.Subscribe(SCAN_EVENT, function()
+        if not self.scanRunning or self.root == nil then return end
+        if self.options.isVisible ~= nil and not self.options.isVisible() then return end
+        local budget = FrameBudget.Scale(SCAN_BATCH, 6)
+        if budget == 0 then return end
+        local last = math.min(total, cursor + budget - 1)
+        while cursor <= last do
+            local quest = self.records[cursor]
+            if self.statusCache[quest.id] == nil then
+                self.statusCache[quest.id] = QuestRequirements.Status(quest.id)
+            end
+            cursor = cursor + 1
+        end
+        if cursor <= total then
+            if self.loadingState ~= nil then
+                self.loadingState:SetProgress(cursor - 1, total)
+            end
+            return
+        end
+        self.statusCacheReady = true
+        if self.statusCacheEntry ~= nil then self.statusCacheEntry.ready = true end
+        self:StopAsyncStatusScan()
+        self:RebuildList(false)
+        self:RebuildDetail()
+    end)
 end
 
 -- Create the quest-type filters once for this page.
@@ -280,29 +373,41 @@ function QuestPage:RebuildList(preserveScroll, revealSelected)
     local visible, needle = {}, UI.Lower(self.search)
     -- Share live reads within this rebuild, and discard them before the next one.
     local levels, finished = {}, {}
+    local statuses = (self.options.deferCollections and self.statusCache) or {}
+    local function questStatus(questID)
+        local status = statuses[questID]
+        if status == nil then
+            status = QuestRequirements.Status(questID)
+            statuses[questID] = status
+        end
+        finished[questID] = status == "complete"
+        return status
+    end
     local requirementOptions = {
         playerLevel = function(skillID)
             if levels[skillID] == nil then levels[skillID] = SkillIcons.PlayerLevel(skillID) or false end
             return levels[skillID] ~= false and levels[skillID] or nil
         end,
         isFinished = function(questID)
-            if finished[questID] == nil then finished[questID] = QuestRequirements.IsFinished(questID) end
+            if finished[questID] == nil then finished[questID] = questStatus(questID) == "complete" end
             return finished[questID]
         end,
     }
     for _, quest in ipairs(self.records) do
         local searchMatches = needle == ""
             or string.find(self.searchNames[quest], needle, 1, true) ~= nil
-        local status = QuestRequirements.Status(quest.id)
-        local statusMatches = self.statusFilter == "all"
-            or self.statusFilter == "completed" and status == "complete"
-            or self.statusFilter == "incomplete" and status ~= "complete"
         local typeMatches = (self.showMiniquests or not quest.isMiniquest)
             and (self.showSeasonalQuests or not quest.isSeasonalQuest)
-        if searchMatches and statusMatches and typeMatches
-            and (not self.requirementsMet
-                or QuestRequirements.RequirementsMet(quest, self.byID, requirementOptions)) then
-            visible[#visible + 1] = { quest = quest, status = status }
+        if searchMatches and typeMatches then
+            local status = questStatus(quest.id)
+            local statusMatches = self.statusFilter == "all"
+                or self.statusFilter == "completed" and status == "complete"
+                or self.statusFilter == "incomplete" and status ~= "complete"
+            if statusMatches
+                and (not self.requirementsMet
+                    or QuestRequirements.RequirementsMet(quest, self.byID, requirementOptions)) then
+                visible[#visible + 1] = { quest = quest, status = status }
+            end
         end
     end
     table.sort(visible, function(left, right)
@@ -357,7 +462,7 @@ end
 -- Only offer native menu actions for a hovered row in the visible logs window.
 function QuestPage:AddMiniMenuEntries(event)
     local menu = event and event.miniMenu
-    if self.root == nil or self.root.hidden or self.filterOpen or menu == nil
+    if self.root == nil or self.root.hidden or self.filterOpen or self.sidebarList == nil or menu == nil
         or type(menu.Add) ~= "function" then return false end
     if self.options.isVisible ~= nil and not self.options.isVisible() then return false end
     local questID
@@ -456,6 +561,7 @@ function QuestPage:RebuildDetail()
 end
 
 function QuestPage:Destroy()
+    self:StopAsyncStatusScan()
     if Event ~= nil and Event.MiniMenuReady ~= nil then Event.MiniMenuReady.Unsubscribe(MENU_EVENT) end
     if self.searchDirty then
         self.searchDirty = false

@@ -33,7 +33,7 @@ end
 
 function ItemGrid.new(parent, entries, options)
     options = options or {}
-    if not options._allocationFresh then UI.RefreshComponentIDs(parent) end
+    if not options._allocationFresh and not options._sharedTooltip then UI.RefreshComponentIDs(parent) end
     local self = setmetatable({}, ItemGrid)
     self.capacity = math.max(1, math.floor(options.columns or #(entries or {})))
     self.slotGap = math.max(0, math.floor(options.slotGap or 2))
@@ -41,29 +41,36 @@ function ItemGrid.new(parent, entries, options)
     self.slots = {}
     self.tooltipOffset = options._tooltipOffset
 
-    self.root = UI.ContentLayer(parent)
+    self.root = UI.NewComponent(ui.Layer, parent)
     self.root:SetPos(options.x or 0, options.y or 0)
     self.root:SetSize(self.capacity * SLOT_SIZE + (self.capacity - 1) * self.slotGap, SLOT_SIZE)
     self.root.clickthrough = true
     bindWheel(self.root, options._onScrollWheel)
 
-    -- Move one tooltip proxy over the hovered slot
-    local tooltipParent = options._tooltipParent or parent
-    self.tooltipTarget = UI.ContentLayer(tooltipParent)
-    self.tooltipTarget:SetPos(-100000, -100000)
-    -- Match the visible slot footprint for tooltip placement
-    self.tooltipTarget:SetSize(SLOT_SIZE, SLOT_SIZE)
-    self.tooltipTarget.clickthrough = true
-    self.tooltip = prettyui.Tooltip.attach(self.tooltipTarget, tooltipParent, "", {
-        onMouseOver = function() end,
-        onMouseLeave = function() end,
-    })
-    -- Keep the proxy from covering slot input
-    self.tooltipTarget.clickthrough = true
+    -- Reuse one shared tooltip proxy when provided by a pooled list, or own one locally.
+    if options._sharedTooltip ~= nil and options._sharedTooltipTarget ~= nil then
+        self.tooltip = options._sharedTooltip
+        self.tooltipTarget = options._sharedTooltipTarget
+        self.ownsTooltip = false
+    else
+        local tooltipParent = options._tooltipParent or parent
+        self.tooltipTarget = UI.ContentLayer(tooltipParent)
+        self.tooltipTarget:SetPos(-100000, -100000)
+        -- Match the visible slot footprint for tooltip placement
+        self.tooltipTarget:SetSize(SLOT_SIZE, SLOT_SIZE)
+        self.tooltipTarget.clickthrough = true
+        self.tooltip = prettyui.Tooltip.attach(self.tooltipTarget, tooltipParent, "", {
+            onMouseOver = function() end,
+            onMouseLeave = function() end,
+        })
+        -- Keep the proxy from covering slot input
+        self.tooltipTarget.clickthrough = true
+        self.ownsTooltip = true
+    end
 
     for index = 1, self.capacity do
         local slot = { index = index, disabled = false }
-        slot.root = UI.ContentLayer(self.root)
+        slot.root = UI.NewComponent(ui.Layer, self.root)
         slot.root:SetPos((index - 1) * (SLOT_SIZE + self.slotGap), 0)
         slot.root:SetSize(SLOT_SIZE, SLOT_SIZE)
         slot.root.clickthrough = false
@@ -168,9 +175,11 @@ end
 function ItemGrid:GetSlot(index) return self.slots[index] end
 
 function ItemGrid:Destroy()
-    if self.tooltip ~= nil then self.tooltip:Destroy() end
+    if self.ownsTooltip ~= false then
+        if self.tooltip ~= nil then self.tooltip:Destroy() end
+        if self.tooltipTarget ~= nil then self.tooltipTarget:Destroy() end
+    end
     self.tooltip = nil
-    if self.tooltipTarget ~= nil then self.tooltipTarget:Destroy() end
     self.tooltipTarget = nil
     if self.root ~= nil then self.root:Destroy() end
     self.root = nil

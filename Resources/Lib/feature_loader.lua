@@ -1,9 +1,11 @@
 -- Coordinate bounded feature loading, readiness, and cancellation
+local FrameBudget = require("Resources/Lib/frame_budget")
+
 local FeatureLoader = {
     loadTask = nil,
     pending = {},
     ready = {},
-    resumesPerTick = 64,
+    resumesPerTick = 24,
 }
 
 local function startNext()
@@ -32,11 +34,13 @@ local function startNext()
         return { registry = request.registry, warnings = warnings }
     end)
     FeatureLoader.loadTask = request
+    FrameBudget.Acquire(FeatureLoader)
 end
 
-function FeatureLoader.LoadFeatureAsync(registry, sectionID, callback)
+function FeatureLoader.LoadFeatureAsync(registry, sectionID, callback, options)
+    options = options or {}
     if FeatureLoader.ready[registry.byID[sectionID]] then
-        callback({ registry = registry, warnings = {} })
+        if callback ~= nil then callback({ registry = registry, warnings = {} }) end
         return true
     end
     local requests = {}
@@ -44,17 +48,39 @@ function FeatureLoader.LoadFeatureAsync(registry, sectionID, callback)
     for _, request in ipairs(FeatureLoader.pending) do
         requests[#requests + 1] = request
     end
-    for _, request in ipairs(requests) do
+    for index, request in ipairs(requests) do
         if request.registry == registry and request.sectionID == sectionID then
-            request.callbacks[#request.callbacks + 1] = callback
+            if callback ~= nil then request.callbacks[#request.callbacks + 1] = callback end
+            -- Promote a pending prefetch ahead of other queued prefetches when explicitly clicked.
+            if not options.prefetch then
+                request.prefetch = false
+                if FeatureLoader.loadTask ~= request then
+                    local pendingIndex = FeatureLoader.loadTask ~= nil and index - 1 or index
+                    if pendingIndex > 1 and FeatureLoader.pending[pendingIndex] == request then
+                        table.remove(FeatureLoader.pending, pendingIndex)
+                        table.insert(FeatureLoader.pending, 1, request)
+                    end
+                end
+            end
             return true
         end
     end
-    FeatureLoader.pending[#FeatureLoader.pending + 1] = {
+    local entry = {
         registry = registry,
         sectionID = sectionID,
-        callbacks = { callback },
+        callbacks = callback ~= nil and { callback } or {},
+        prefetch = options.prefetch == true,
     }
+    if options.prefetch then
+        FeatureLoader.pending[#FeatureLoader.pending + 1] = entry
+    else
+        -- Keep explicit user-clicked loads ahead of background hover prefetches.
+        local insertAt = #FeatureLoader.pending + 1
+        for index, pending in ipairs(FeatureLoader.pending) do
+            if pending.prefetch then insertAt = index; break end
+        end
+        table.insert(FeatureLoader.pending, insertAt, entry)
+    end
     startNext()
     return true
 end
@@ -65,9 +91,21 @@ end
 
 -- Advance feature loading
 function FeatureLoader.Tick()
-    for _ = 1, FeatureLoader.resumesPerTick do
+    if FeatureLoader.loadTask == nil then
+        FrameBudget.Release(FeatureLoader)
+        return
+    end
+    local resumes = FeatureLoader.resumesPerTick
+    if resumes > 4 then
+        resumes = FrameBudget.Scale(resumes, 4)
+        if resumes == 0 then return end
+    end
+    for _ = 1, resumes do
         local task = FeatureLoader.loadTask
-        if task == nil then return end
+        if task == nil then
+            FrameBudget.Release(FeatureLoader)
+            return
+        end
         local ok, value = coroutine.resume(task.coroutine)
         if not ok or coroutine.status(task.coroutine) == "dead" then
             FeatureLoader.loadTask = nil
@@ -75,6 +113,7 @@ function FeatureLoader.Tick()
                 callback(ok and value or nil, not ok and value or nil)
             end
             startNext()
+            if FeatureLoader.loadTask == nil then FrameBudget.Release(FeatureLoader) end
         end
     end
 end
@@ -84,6 +123,7 @@ function FeatureLoader.Shutdown()
     FeatureLoader.loadTask = nil
     FeatureLoader.pending = {}
     FeatureLoader.ready = {}
+    FrameBudget.Release(FeatureLoader)
 end
 
 return FeatureLoader

@@ -4,13 +4,28 @@ local Layout = require("Resources/Shared/ui/sidebar_layout")
 local List = require("Resources/Shared/ui/sidebar_list")
 local Pages = {}
 Pages.__index = Pages
-function Pages.new(parent, modes, selected, onChange)
+function Pages.new(parent, modes, selected, onChange, options)
+    options = options or {}
     local self = setmetatable({ modes = modes }, Pages)
     self.shell = Layout.Create(parent, { width = parent.width, height = parent.height, sidebarTitle = "SELECT" })
     local entries = {}
-    for _, mode in ipairs(modes) do entries[#entries + 1] = { id = mode.id, label = mode.label } end
-    self.sidebar = List.new(self.shell.root, { x = 0, y = 36, width = 220, height = parent.height - 36,
-        entries = entries, selected = selected, onSelect = function(value) onChange(nil, nil, value) end })
+    for _, mode in ipairs(modes) do
+        entries[#entries + 1] = {
+            id = mode.id,
+            label = mode.label,
+            icon = mode.icon,
+            trailingIcon = mode.trailingIcon,
+            textColour = mode.textColour,
+        }
+    end
+    self.sidebar = List.new(self.shell.root, {
+        x = 0, y = 36, width = 220, height = parent.height - 36,
+        entries = entries, selected = selected,
+        entryIconScale = options.entryIconScale,
+        onSelect = function(value) onChange(nil, nil, value) end,
+        onHover = options.onHover,
+        onHoverLeave = options.onHoverLeave,
+    })
     return self
 end
 function Pages:Mode(value)

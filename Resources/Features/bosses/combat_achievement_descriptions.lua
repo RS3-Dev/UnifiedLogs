@@ -1,4 +1,4 @@
--- Fetch wiki descriptions once and reuse them from PersistentDB
+-- Fetch combat achievement descriptions and persist them in bounded DB chunks.
 local Json = require("Resources/Lib/json")
 local Storage = require("Resources/Lib/storage")
 local ClientConfig = require("Resources/Shared/client_config")
@@ -22,7 +22,9 @@ end
 
 function Descriptions.Current()
     if not loaded then
-        current, loaded = valid(Storage.ReadStructured(KEY)), true
+        local chunked = Storage.ReadChunked(KEY)
+        local decoded = type(chunked) == "string" and valid(Json.Decode(chunked)) or nil
+        current, loaded = decoded or valid(Storage.ReadStructured(KEY)), true
     end
     return current
 end
@@ -67,8 +69,8 @@ function Descriptions.Fetch(onChanged, onDone, force)
         local data = valid(Json.Decode(pending.data))
         if data == nil then return finish("Ignored unreadable descriptions") end
         if BossPatch.SameVersion(current, data) then return finish("Up to date") end
-        Storage.WriteStructured(KEY, data)
         current = data
+        Storage.WriteChunkedAsync(KEY, pending.data)
         finish("Applied new descriptions")
         onChanged()
     end)
@@ -76,6 +78,7 @@ function Descriptions.Fetch(onChanged, onDone, force)
 end
 
 function Descriptions.Shutdown()
+    Storage.CancelChunkedWrite(KEY)
     local pending = request
     request = nil
     if pending ~= nil then pcall(function() pending:Cancel() end) end

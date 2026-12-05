@@ -5,25 +5,17 @@ local ScrollableItemList = require("Resources/Shared/ui/scrollable_item_list")
 local SidebarLayout = require("Resources/Shared/ui/sidebar_layout")
 local ProgressStyle = require("Resources/Shared/ui/progress_style")
 local Preparer = require("Resources/Shared/collections/collection_preparer")
+local LoadingState = require("Resources/Shared/ui/loading_state")
 
 local RelicsTab = {}
 RelicsTab.__index = RelicsTab
 
 local SIDEBAR_WIDTH = SidebarLayout.SIDEBAR_WIDTH
 local ALL_RELICS = "All relics"
-local CATEGORY_ORDER = {
-    ALL_RELICS,
-    "Combat",
-    "Gathering",
-    "Production",
-    "Luck & utility",
-}
+local CATEGORY_ORDER = { ALL_RELICS, "Combat", "Gathering", "Production", "Luck & utility" }
 local QUANTITY_MODE = ui.ObjectQuantityDisplayMode.ALWAYS or 2
 
--- Check whether a relic is unlocked
 local function isUnlocked(value) return value == true or type(value) == "number" and value >= 1 end
-
--- Build a relic tooltip
 local function tooltip(record) return tostring(record.name or "Unknown relic") end
 
 function RelicsTab.new(parent, options)
@@ -72,13 +64,8 @@ function RelicsTab:BuildSidebar()
         end
     end
     self.sidebarList = SidebarList.new(self.root, {
-        x = 0,
-        y = 38,
-        width = SIDEBAR_WIDTH,
-        height = math.max(40, self.root.height - 46),
-        entries = entries,
-        selected = self.selected,
-        scrollY = scrollY,
+        x = 0, y = 38, width = SIDEBAR_WIDTH, height = math.max(40, self.root.height - 46),
+        entries = entries, selected = self.selected, scrollY = scrollY,
         onSelect = function(name)
             if self.selected == name then return end
             self.selected = name
@@ -88,152 +75,18 @@ function RelicsTab:BuildSidebar()
     })
 end
 
--- Get the selected relic records
-function RelicsTab:SelectedRecords()
-    if self.selected == ALL_RELICS then return self.records end
-    local records = {}
-    for _, record in ipairs(self.records) do
-        if record.category == self.selected then records[#records + 1] = record end
-    end
-    return records
-end
-
-function RelicsTab:DestroyContent()
-    if self.preparer then self.preparer:Stop(); self.preparer = nil end
-    if self.itemLedger ~= nil then self.itemLedger:Destroy() end
-    self.itemLedger = nil
-    if self.scroll ~= nil then self.scroll:Destroy() end
-    self.scroll = nil
-end
-
--- Rebuild relic rows
-function RelicsTab:Rebuild(preserveScroll)
-    if self.options.deferCollections and self.selected == ALL_RELICS then
-        self:RebuildDeferred(preserveScroll)
-        return
-    end
-    if self.options.progress then self.options.progress.viewport = false end
-    if ProgressStyle.greenLogEnabled then self:BuildSidebar() end
-    local previousY = preserveScroll and self.scroll ~= nil and self.scroll.scrollY or 0
-    self:DestroyContent()
-    local records = self:SelectedRecords()
-    local unlocked = 0
-
-    local recordGroups = {}
-    if self.selected == ALL_RELICS then
-        local recordsByCategory = {}
-        for _, record in ipairs(records) do
-            local category = type(record.category) == "string" and record.category or "Other"
-            recordsByCategory[category] = recordsByCategory[category] or {}
-            recordsByCategory[category][#recordsByCategory[category] + 1] = record
+function RelicsTab:GroupedRecords()
+    if self.selected ~= ALL_RELICS then
+        local records = {}
+        for _, record in ipairs(self.records) do
+            if record.category == self.selected then records[#records + 1] = record end
         end
-        for index = 2, #CATEGORY_ORDER do
-            local category = CATEGORY_ORDER[index]
-            if recordsByCategory[category] ~= nil then
-                recordGroups[#recordGroups + 1] = {
-                    name = category,
-                    records = recordsByCategory[category],
-                }
-                recordsByCategory[category] = nil
-            end
-        end
-        local extraCategories = {}
-        for category in pairs(recordsByCategory) do
-            extraCategories[#extraCategories + 1] = category
-        end
-        table.sort(extraCategories)
-        for _, category in ipairs(extraCategories) do
-            recordGroups[#recordGroups + 1] = {
-                name = category,
-                records = recordsByCategory[category],
-            }
-        end
-    else
-        recordGroups[1] = { name = self.selected, records = records }
+        return { { name = self.selected, records = records } }, #records
     end
-
-    for _, group in ipairs(recordGroups) do
-        group.objects = {}
-        group.states = {}
-        group.collected = 0
-        group.total = #group.records
-        group.showProgress = true
-        group.showHeader = self.selected == ALL_RELICS
-        group.emptyText = "No relics are mapped for this category."
-        for index, record in ipairs(group.records) do
-            local value = GameData.VariableValueByID(record.unlockVarBitId)
-            if value == nil and record.unlockVariable ~= nil then
-                value = GameData.TrackingValue(record.unlockVariable)
-            end
-            group.states[index] = isUnlocked(value)
-            if group.states[index] then
-                group.collected = group.collected + 1
-                unlocked = unlocked + 1
-            end
-            group.objects[index] = {
-                object = GameData.ObjectFromID(record.objectId),
-                tooltip = tooltip(record),
-            }
-        end
-    end
-
-    self.heading.content = self.selected == ALL_RELICS and "MONOLITH RELICS"
-        or string.upper(self.selected) .. " RELICS"
-    self.summary.content = tostring(unlocked) .. "/" .. tostring(#records)
-
-    local scrollY = 46
-    local scrollHeight = math.max(120, self.workspace.height - scrollY)
-    local rowWidth = math.max(300, self.workspace.width - 18)
-    self.scroll = prettyui.SimpleView.new(self.workspace, {
-        categoryID = "auto",
-        x = 0,
-        y = scrollY,
-        width = self.workspace.width,
-        height = scrollHeight,
-        contentHeight = scrollHeight,
-        scrollStep = 44,
-    })
-    self.itemLedger = ScrollableItemList.new(self.scroll, {
-        rowWidth = rowWidth,
-        quantityMode = QUANTITY_MODE,
-        emptyText = "No relic data was supplied by the current manifest.",
-    })
-    self.itemLedger:Update(recordGroups)
-    self.scroll:SetScrollPosition(preserveScroll and previousY or 0)
-    self.itemLedger:Refresh()
-end
-
--- Resolve aggregate relic state and item configs only as preparation jobs run.
-function RelicsTab:RebuildDeferred(preserveScroll)
-    if self.preparer then self.preparer:Stop(); self.preparer = nil end
-    self.options.progress.viewport = true
-    self.heading.content = "MONOLITH RELICS"
-    local height = math.max(120, self.workspace.height - 46)
-    if self.itemLedger == nil then
-        self:DestroyContent()
-        self.scroll = prettyui.SimpleView.new(self.workspace, { categoryID = "auto", x = 0, y = 46,
-            width = self.workspace.width, height = height, contentHeight = height, scrollStep = 44 })
-        self.itemLedger = ScrollableItemList.new(self.scroll, {
-            rowWidth = math.max(300, self.workspace.width - 18), quantityMode = QUANTITY_MODE,
-            emptyText = "No relic data was supplied by the current manifest.",
-        })
-    end
-    self.objectCache = self.objectCache or {}
-    self.preparer = Preparer.new({
-        isVisible = self.options.isVisible,
-        prepareEntry = function(record)
-            local value = self.options.readValue(record.unlockVarBitId)
-            if value == nil then value = self.options.readValue(record.unlockVariable) end
-            local object = self.objectCache[record]
-            if object == nil then object = GameData.ObjectFromID(record.objectId); self.objectCache[record] = object end
-            return { object = object, tooltip = tooltip(record) }, isUnlocked(value)
-        end,
-        onChanged = function() self:RefreshDeferredProgress() end,
-    })
     local byCategory, names, rank = {}, {}, {}
     for index, name in ipairs(CATEGORY_ORDER) do rank[name] = index end
     for _, record in ipairs(self.records) do
-        local category = record.category or "Other"
+        local category = type(record.category) == "string" and record.category or "Other"
         if byCategory[category] == nil then byCategory[category] = {}; names[#names + 1] = category end
         byCategory[category][#byCategory[category] + 1] = record
     end
@@ -243,10 +96,98 @@ function RelicsTab:RebuildDeferred(preserveScroll)
         return left < right
     end)
     local groups = {}
-    for _, name in ipairs(names) do groups[#groups + 1] = self.preparer:AddGroup(name, byCategory[name]) end
-    self.itemLedger:Update(groups, { preserveScroll = preserveScroll })
-    self:RefreshDeferredProgress()
-    self.preparer:Start()
+    for _, name in ipairs(names) do groups[#groups + 1] = { name = name, records = byCategory[name] } end
+    return groups, #self.records
+end
+
+function RelicsTab:EnsureLedger()
+    if self.itemLedger ~= nil then return end
+    local height = math.max(120, self.workspace.height - 46)
+    self.scroll = prettyui.SimpleView.new(self.workspace, {
+        categoryID = "auto", x = 0, y = 46,
+        width = self.workspace.width, height = height, contentHeight = height, scrollStep = 44,
+    })
+    self.itemLedger = ScrollableItemList.new(self.scroll, {
+        rowWidth = math.max(300, self.workspace.width - 18), quantityMode = QUANTITY_MODE,
+        emptyText = "No relic data was supplied by the current manifest.",
+    })
+end
+
+function RelicsTab:ResolveRelic(record, reader)
+    local value = reader(record.unlockVarBitId)
+    if value == nil and record.unlockVariable ~= nil then value = reader(record.unlockVariable) end
+    local object = self.objectCache[record]
+    if object == nil then
+        object = GameData.ObjectFromID(record.objectId)
+        self.objectCache[record] = object
+    end
+    return { object = object, tooltip = tooltip(record) }, isUnlocked(value)
+end
+
+function RelicsTab:DestroyContent()
+    if self.preparer then self.preparer:Stop(); self.preparer = nil end
+    if self.loadingState ~= nil then self.loadingState:Destroy(); self.loadingState = nil end
+    if self.itemLedger ~= nil then self.itemLedger:Destroy(); self.itemLedger = nil end
+    if self.scroll ~= nil then self.scroll:Destroy(); self.scroll = nil end
+end
+
+function RelicsTab:UpdateLoadingOverlay()
+    local show = self.preparer ~= nil and not self.preparer:HasVisiblePrepared()
+    self.loadingState = LoadingState.Sync(self.loadingState, show, self.workspace, {
+        x = 0, y = 46, width = self.workspace.width, height = math.max(120, self.workspace.height - 46),
+        title = "Loading relics...", detail = "Reading relic unlocks",
+    })
+end
+
+function RelicsTab:Rebuild(preserveScroll)
+    local deferred = self.options.deferCollections and self.selected == ALL_RELICS
+    if self.options.progress then self.options.progress.viewport = deferred end
+    if self.preparer then self.preparer:Stop(); self.preparer = nil end
+    if not deferred and ProgressStyle.greenLogEnabled then self:BuildSidebar() end
+
+    self.objectCache = self.options.objectCache or self.objectCache or {}
+    self.heading.content = self.selected == ALL_RELICS and "MONOLITH RELICS"
+        or string.upper(self.selected) .. " RELICS"
+    self:EnsureLedger()
+    local recordGroups, totalCount = self:GroupedRecords()
+
+    if deferred then
+        self.preparer = Preparer.new({
+            isVisible = self.options.isVisible,
+            prepareEntry = function(record) return self:ResolveRelic(record, self.options.readValue) end,
+            onChanged = function() self:RefreshDeferredProgress() end,
+        })
+        local groups = {}
+        for _, group in ipairs(recordGroups) do
+            groups[#groups + 1] = self.preparer:AddGroup(group.name, group.records)
+        end
+        self.itemLedger:Update(groups, { preserveScroll = preserveScroll })
+        self:RefreshDeferredProgress()
+        self:UpdateLoadingOverlay()
+        self.preparer:Start()
+        return
+    end
+
+    local reader = self.options.progress ~= nil
+        and function(ref) return self.options.progress:GetValue(ref) end
+        or function(ref)
+            return type(ref) == "number" and GameData.VariableValueByID(ref) or GameData.TrackingValue(ref)
+        end
+    local unlocked = 0
+    for _, group in ipairs(recordGroups) do
+        group.objects, group.states, group.collected = {}, {}, 0
+        group.total, group.showProgress = #group.records, true
+        group.showHeader = self.selected == ALL_RELICS
+        group.emptyText = "No relics are mapped for this category."
+        for index, record in ipairs(group.records) do
+            local entry, done = self:ResolveRelic(record, reader)
+            group.objects[index], group.states[index] = entry, done
+            if done then group.collected, unlocked = group.collected + 1, unlocked + 1 end
+        end
+    end
+    self.summary.content = tostring(unlocked) .. "/" .. tostring(totalCount)
+    self.itemLedger:Update(recordGroups, { preserveScroll = preserveScroll })
+    self:UpdateLoadingOverlay()
 end
 
 function RelicsTab:RefreshDeferredProgress()
@@ -254,15 +195,14 @@ function RelicsTab:RefreshDeferredProgress()
     for _, group in ipairs(self.preparer.groups) do complete, total = complete + group.collected, total + group.total end
     self.summary.content = self.preparer.pending > 0 and "Loading..." or tostring(complete) .. "/" .. tostring(total)
     self.itemLedger:Refresh()
+    self:UpdateLoadingOverlay()
     if self.preparer.pending == 0 and ProgressStyle.greenLogEnabled then self:BuildSidebar() end
 end
 
 function RelicsTab:Destroy()
     self:DestroyContent()
-    if self.sidebarList ~= nil then self.sidebarList:Destroy() end
-    self.sidebarList = nil
-    if self.root ~= nil then self.root:Destroy() end
-    self.root = nil
+    if self.sidebarList ~= nil then self.sidebarList:Destroy(); self.sidebarList = nil end
+    if self.root ~= nil then self.root:Destroy(); self.root = nil end
 end
 
 return RelicsTab

@@ -5,6 +5,8 @@ local Settings = require("Resources/Lib/settings")
 local SidebarLayout = require("Resources/Shared/ui/sidebar_layout")
 local SidebarList = require("Resources/Shared/ui/sidebar_list")
 local DebouncedAction = require("Resources/Lib/debounced_action")
+local HoverPrefetch = require("Resources/Lib/hover_prefetch")
+local GameData = require("Resources/Lib/game_data")
 local BossCategories = require("Resources/Features/bosses/boss_categories")
 local CombatAchievementsTab = require("Resources/Features/bosses/combat_achievements_tab")
 local POHPage = require("Resources/Features/bosses/poh_page")
@@ -39,12 +41,64 @@ function BossPage.new(parent, options)
     self.categorySearchPending = false
 
     self.model:EnsureSelectedCategory(self.state)
+    if self.options.deferCollections then
+        self.options.objectCache = self.options.objectCache or {}
+        local isAllowed = function()
+            if self.options.isVisible ~= nil and not self.options.isVisible() then return false end
+            if not self:IsDropsActive() then return false end
+            if self.dropsView ~= nil and self.dropsView.preparer ~= nil
+                and self.dropsView.preparer:HasVisibleWork() then
+                return false
+            end
+            return true
+        end
+        self.prefetch = HoverPrefetch.new({
+            delayTicks = 6,
+            cancelOnLeave = true,
+            isAllowed = isAllowed,
+            start = function(categoryID) return self:StartBossPrefetch(categoryID, isAllowed) end,
+        })
+    end
     self.isBuilding = true
     self:Build(parent)
     self.isBuilding = false
     self:SubscribeSearchEvent()
+    self.initialMount = true
     self:SetMode(self.state.activeTab, true)
+    self.initialMount = false
     return self
+end
+
+-- Warm kill counts, personal bests, and drop metadata while hovering a boss in the Drops sidebar.
+function BossPage:StartBossPrefetch(categoryID, isAllowed)
+    if categoryID == nil or categoryID == self.state.selectedCategoryID or categoryID == Settings.ALL_CATEGORIES_ID then
+        return nil
+    end
+    if not self:IsDropsActive() or self.progress == nil then return nil end
+    local groups = self.model:SelectedDropGroups({ selectedCategoryID = categoryID })
+    if #groups == 0 then return nil end
+    local extraVars, warmGroups = {}, {}
+    for _, group in ipairs(groups) do
+        for _, metric in ipairs(type(group.killCounts) == "table" and group.killCounts or {}) do
+            extraVars[#extraVars + 1] = metric.variable
+        end
+        if self.state.showPersonalBests ~= false then
+            for _, record in ipairs(type(group.records) == "table" and group.records or {}) do
+                for _, metric in ipairs(type(record.metrics) == "table" and record.metrics or {}) do
+                    extraVars[#extraVars + 1] = metric.variable
+                    extraVars[#extraVars + 1] = metric.secondaryVariable
+                end
+            end
+        end
+        warmGroups[#warmGroups + 1] = { name = group.name, entries = group.items }
+    end
+    return HoverPrefetch.WarmEntries(warmGroups, {
+        progress = self.progress,
+        objectCache = self.options.objectCache,
+        resolveObject = GameData.CollectionObject,
+        extraVars = extraVars,
+        isAllowed = isAllowed,
+    })
 end
 
 function BossPage:IsDropsActive() return self.state.activeTab == 2 end
@@ -259,6 +313,7 @@ function BossPage:UpdateHeadings()
 end
 
 function BossPage:DestroySidebarContent()
+    if self.prefetch ~= nil then self.prefetch:Cancel() end
     if self.sidebarList ~= nil then self.sidebarList:Destroy() end
     if self.emptySidebarText ~= nil then self.emptySidebarText:Destroy() end
     self.sidebarList = nil
@@ -339,6 +394,8 @@ function BossPage:RebuildCategories(preserveScroll)
                 self:RebuildAchievements(false)
             end
         end,
+        onHover = self.prefetch ~= nil and function(categoryID) self.prefetch:Hover(categoryID) end or nil,
+        onHoverLeave = self.prefetch ~= nil and function(categoryID) self.prefetch:Leave(categoryID) end or nil,
     })
     if #entries == 0 then
         self.emptySidebarText =
@@ -366,6 +423,7 @@ function BossPage:RebuildAchievements(preserveScroll)
 end
 
 function BossPage:RebuildDrops(preserveScroll)
+    if self.prefetch ~= nil then self.prefetch:Cancel() end
     if self.dropsView == nil then return end
     local categoryName = self.state.selectedCategoryID == Settings.ALL_CATEGORIES_ID
             and "All bosses"
@@ -382,6 +440,7 @@ function BossPage:SetShowPersonalBests(visible)
 end
 
 function BossPage:SetMode(modeID, force)
+    if self.prefetch ~= nil then self.prefetch:Cancel() end
     modeID = tonumber(modeID)
     if modeID ~= 1 and modeID ~= 2 and modeID ~= 3 and modeID ~= 4 and modeID ~= 5 and modeID ~= 7 then modeID = 1 end
     if not force and self.state.activeTab == modeID then return end
@@ -431,7 +490,7 @@ function BossPage:SetMode(modeID, force)
     elseif modeID == 1 then
         self:RebuildAchievements(false)
     end
-    self.options.refreshProgress()
+    if not self.initialMount then self.options.refreshProgress() end
     self:SaveState()
 end
 
@@ -456,6 +515,7 @@ function BossPage:RefreshAchievements()
 end
 
 function BossPage:Destroy()
+    if self.prefetch ~= nil then self.prefetch:Destroy(); self.prefetch = nil end
     if self.searchPending or self.categorySearchPending then
         self.searchPending = false
         self.categorySearchPending = false

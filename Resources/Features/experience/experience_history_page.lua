@@ -1,8 +1,6 @@
 -- Render the experience history page
 local UI = require("Resources/Shared/ui/components")
 local LazyTabs = require("Resources/Shared/ui/sidebar_pages")
-local SidebarLayout = require("Resources/Shared/ui/sidebar_layout")
-local SidebarList = require("Resources/Shared/ui/sidebar_list")
 local DailyExperienceList = require("Resources/Features/experience/daily_experience_list")
 local SkillIcons = require("Resources/Shared/skills/skill_icons")
 local SkillCatalog = require("Resources/Shared/skills/skill_catalog")
@@ -16,12 +14,44 @@ local ExperienceHistoryPage = {}
 ExperienceHistoryPage.__index = ExperienceHistoryPage
 
 local TOOLBAR_HEIGHT = 42
-local SIDEBAR_WIDTH = 220
-local WORKSPACE_GAP = 8
 local GOLD = 0xF2C66DFF
-local BORDER = 0x574936FF
 local DIVIDER = 0x352C21FF
 local TARGET_SEGMENTS = 30
+local QUICK_RANGES = {
+    { id = "1d", label = "1D", days = 1, tooltip = "Show today's XP" },
+    { id = "7d", label = "7D", days = 7, tooltip = "Show the last 7 days of XP" },
+    { id = "30d", label = "30D", days = 30, tooltip = "Show the last 30 days of XP" },
+}
+
+local function skillModeID(skillID)
+    return "skill:" .. tostring(skillID)
+end
+
+local function overallIcon()
+    if id ~= nil and id.Sprite ~= nil then
+        local ok, value = pcall(function() return id.Sprite.RS3_ICON_TAB_SKILLS end)
+        if ok and value ~= nil then return value end
+    end
+    return nil
+end
+
+-- Build the flat primary sidebar order: Read First, Overall, every skill, then Delete Data.
+function ExperienceHistoryPage.BuildModes()
+    local modes = {
+        { id = "notice", label = "Read First" },
+        { id = "overall", label = "Overall", icon = overallIcon() },
+    }
+    for _, skill in ipairs(SkillCatalog.ordered) do
+        modes[#modes + 1] = {
+            id = skillModeID(skill.id),
+            label = skill.name,
+            skillID = skill.id,
+            icon = SkillIcons.SpriteID(skill.id),
+        }
+    end
+    modes[#modes + 1] = { id = "danger", label = "Delete Data" }
+    return modes
+end
 
 -- Check whether two date sets mark the same days
 local function sameKeys(left, right)
@@ -45,6 +75,7 @@ function ExperienceHistoryPage.new(parent, options)
     self.timeFormat = DateTimeFormat.NormalizeTime(self.state.timeFormat)
     self.controls = {}
     self.dateButtons = {}
+    self.rangeButtons = {}
     local today = self.tracker:GetCurrentDate() or { year = 2026, month = 10, day = 10 }
     local firstFallback = ExperienceTime.AddDays(today, -6)
     self.startDate = ExperienceTime.NormalizeDate({
@@ -80,28 +111,40 @@ function ExperienceHistoryPage.new(parent, options)
     self.root.clickthrough = true
 
     self.isBuilding = true
+    self.modes = ExperienceHistoryPage.BuildModes()
+    local initialModeID = self.state.xpMode == "skills" and skillModeID(self.selectedSkillID)
+        or self.state.xpMode
     self.tabHost = LazyTabs.new(
         self.root,
-        self.section.modes,
-        self.state.xpMode,
+        self.modes,
+        initialModeID,
         function(_, _, mode)
             if self.isBuilding then return end
             self:CloseCalendar()
             self:SetMode(mode, false)
-        end
+        end,
+        { entryIconScale = 150 }
     )
     self.tabHost.shell.sidebarTitle.content = "XP HISTORY"
     self.tabs = self.tabHost.tabs
-    self:SetMode(self.state.xpMode, true)
+    self:SetMode(initialModeID, true)
+    if self:IsSkillMode(self.state.xpMode) and self.tabHost.sidebar ~= nil then
+        self.tabHost.sidebar:Reveal(self.state.xpMode, true)
+    end
     self.isBuilding = false
     -- Persist the default range on first open
     if self.state.xpStartYear == nil then self:SaveState() end
     return self
 end
 
+function ExperienceHistoryPage:IsSkillMode(modeID)
+    return modeID == "skills"
+        or (type(modeID) == "string" and string.sub(modeID, 1, 6) == "skill:")
+end
+
 -- Load XP history when needed
 function ExperienceHistoryPage:EnsureHistory()
-    local dailySkillID = self.state.xpMode == "skills" and self.selectedSkillID or nil
+    local dailySkillID = self:IsSkillMode(self.state.xpMode) and self.selectedSkillID or nil
     if
         self.history ~= nil
         and not self.dataDirty
@@ -126,29 +169,14 @@ function ExperienceHistoryPage:DestroyModeContent(root)
     self:CloseCalendar()
     if self.skillDailyLedger ~= nil then self.skillDailyLedger:Destroy() end
     if self.skillScroll ~= nil then self.skillScroll:Destroy() end
-    if self.skillList ~= nil then self.skillList:Destroy() end
     if self.overallChart ~= nil then self.overallChart:Destroy() end
-    for _, control in ipairs(self.controls) do
-        control:Destroy()
-    end
+    for _, control in ipairs(self.controls) do control:Destroy() end
     if root ~= nil then root:Destroy() end
-    self.controls = {}
-    self.dateButtons = {}
-    self.modeRoot = nil
-    self.overallPage = nil
-    self.overallToolbar = nil
-    self.overallChart = nil
-    self.skillPage = nil
-    self.skillList = nil
-    self.skillWorkspace = nil
-    self.skillToolbar = nil
-    self.skillDailyLedger = nil
-    self.skillScroll = nil
-    self.skillChart = nil
-    self.deleteHistoryButton = nil
-    self.cancelDeleteButton = nil
-    self.deleteHistoryStatus = nil
-    self.deletePlayerID = nil
+    self.controls, self.dateButtons, self.rangeButtons = {}, {}, {}
+    self.modeRoot, self.overallPage, self.overallToolbar, self.overallChart = nil, nil, nil, nil
+    self.skillPage, self.skillWorkspace, self.skillToolbar = nil, nil, nil
+    self.skillDailyLedger, self.skillScroll, self.skillChart = nil, nil, nil
+    self.deleteHistoryButton, self.cancelDeleteButton, self.deleteHistoryStatus, self.deletePlayerID = nil, nil, nil, nil
 end
 
 function ExperienceHistoryPage:CreateModeView(mode, page)
@@ -158,12 +186,14 @@ function ExperienceHistoryPage:CreateModeView(mode, page)
     self.modeRoot = root
     self.controls = {}
     self.dateButtons = {}
+    self.rangeButtons = {}
     if mode.id == "notice" then
         self:BuildNotice(root)
     elseif mode.id == "overall" then
         self:EnsureHistory()
         self:BuildOverall(root)
-    elseif mode.id == "skills" then
+    elseif mode.skillID ~= nil then
+        self.selectedSkillID = mode.skillID
         self:EnsureHistory()
         self:BuildSkills(root)
     elseif mode.id == "danger" then
@@ -179,8 +209,28 @@ function ExperienceHistoryPage:CreateModeView(mode, page)
 end
 
 function ExperienceHistoryPage:SetMode(modeID, force)
-    local mode = self.tabHost:Mode(modeID) or self.section.modes[1]
+    if modeID == "skills" then modeID = skillModeID(self.selectedSkillID) end
+    local mode = self.tabHost:Mode(modeID) or self.modes[1]
     if mode == nil or not force and self.state.xpMode == mode.id then return end
+    if mode.skillID ~= nil then
+        self.selectedSkillID = mode.skillID
+        if not force and self.skillWorkspace ~= nil then
+            self.state.xpMode = mode.id
+            self.tabHost.activeMode = mode.id
+            if self.tabHost.sidebar ~= nil then self.tabHost.sidebar:Select(mode.id) end
+            self:EnsureHistory()
+            if self.skillToolbar ~= nil then
+                local history = self.history ~= nil and self.history.skillByID[mode.skillID] or nil
+                self.skillToolbar.totalText.content = formatNumber(history ~= nil and history.total or 0)
+                    .. " XP"
+                self:UpdateStatusControl(self.skillToolbar)
+            end
+            self:RebuildSkillGraph(false)
+            if self.calendarParent ~= nil then self:BuildCalendarSheet() end
+            if not self.isBuilding then self:SaveState() end
+            return
+        end
+    end
     self.state.xpMode = mode.id
     self.activeView = select(1, self.tabHost:Activate(mode.id, true, function(selected, page)
         return self:CreateModeView(selected, page)
@@ -320,9 +370,35 @@ function ExperienceHistoryPage:AddControl(control)
     return control
 end
 
+function ExperienceHistoryPage:CurrentDate()
+    local today = self.tracker ~= nil and self.tracker:GetCurrentDate() or nil
+    if today ~= nil then return ExperienceTime.CloneDate(today) end
+    if self.endDate ~= nil then return ExperienceTime.CloneDate(self.endDate) end
+    return { year = 2026, month = 10, day = 10 }
+end
+
+function ExperienceHistoryPage:SelectQuickRange(days)
+    local count = math.max(1, math.floor(tonumber(days) or 1))
+    local today = self:CurrentDate()
+    self:CloseCalendar()
+    self.calendarYear = today.year
+    self.calendarMonth = today.month
+    self:SetRange(ExperienceTime.AddDays(today, -(count - 1)), today)
+end
+
+function ExperienceHistoryPage:UpdateRangeButtons()
+    if self.rangeButtons == nil or #self.rangeButtons == 0 then return end
+    local today = self:CurrentDate()
+    local endsToday = ExperienceTime.DateOrdinal(self.endDate) == ExperienceTime.DateOrdinal(today)
+    local length = ExperienceTime.RangeLength(self.startDate, self.endDate)
+    for _, entry in ipairs(self.rangeButtons) do
+        entry.button:SetActive(endsToday and length == entry.days)
+    end
+end
+
 function ExperienceHistoryPage:BuildToolbar(parent, total)
     local width = parent.width
-    UI.Rectangle(parent, 0, 0, width, TOOLBAR_HEIGHT, 0x1A1712FF)
+    UI.Rectangle(parent, 0, 0, width, TOOLBAR_HEIGHT, 0x1A1712FF):MoveToBack()
     UI.Rectangle(parent, 0, TOOLBAR_HEIGHT - 1, width, 1, DIVIDER)
     local totalWidth, dateWidth = 128, 184
     local totalX = width - totalWidth - 8
@@ -344,14 +420,46 @@ function ExperienceHistoryPage:BuildToolbar(parent, total)
             }
         )
     )
+    if dateButton.root ~= nil and dateButton.root.MoveToFront ~= nil then
+        dateButton.root:MoveToFront()
+    end
     self.dateButtons[#self.dateButtons + 1] = dateButton
+
+    local rangeButtons = {}
+    local presetX, presetWidth, presetGap = 12 + dateWidth + 8, 42, 4
+    for _, preset in ipairs(QUICK_RANGES) do
+        local days = preset.days
+        local button = self:AddControl(prettyui.SimpleButton.new(
+            parent,
+            preset.label,
+            function() self:SelectQuickRange(days) end,
+            {
+                categoryID = "auto",
+                x = presetX,
+                y = 7,
+                width = presetWidth,
+                height = 28,
+                colour = GOLD,
+                toggleable = false,
+                tooltip = preset.tooltip,
+                hoverCursor = UI.NO_CURSOR,
+            }
+        ))
+        if button.root ~= nil and button.root.MoveToFront ~= nil then button.root:MoveToFront() end
+        local record = { id = preset.id, days = days, button = button }
+        self.rangeButtons[#self.rangeButtons + 1] = record
+        rangeButtons[preset.id] = button
+        presetX = presetX + presetWidth + presetGap
+    end
+    self:UpdateRangeButtons()
+
     local totalText = UI.Text(parent, total, totalX, 0, totalWidth, TOOLBAR_HEIGHT - 1, {
         font = id.Font.CINZEL_18PT_BOLD,
         colour = GOLD,
         alignHorizontal = ui.AlignMode.BOTTOMRIGHT,
         alignVertical = ui.AlignMode.CENTRE,
     })
-    local statusX = 208
+    local statusX = presetX + 4
     local statusText =
         UI.Text(parent, "", statusX, 0, math.max(80, totalX - statusX - 10), TOOLBAR_HEIGHT - 1, {
             font = id.Font.MUSEO_SANS_11PT_REGULAR,
@@ -361,6 +469,7 @@ function ExperienceHistoryPage:BuildToolbar(parent, total)
         })
     return {
         dateButton = dateButton,
+        rangeButtons = rangeButtons,
         totalText = totalText,
         statusText = statusText,
     }
@@ -378,6 +487,7 @@ function ExperienceHistoryPage:UpdatePeriodControls()
     for _, button in ipairs(self.dateButtons) do
         if button.content ~= nil then button.content.content = label end
     end
+    self:UpdateRangeButtons()
     if self.overallToolbar ~= nil then
         self.overallToolbar.totalText.content = formatNumber(self.history.total) .. " XP"
         self:UpdateStatusControl(self.overallToolbar)
@@ -419,7 +529,7 @@ function ExperienceHistoryPage:RefreshData(resetScroll)
     self:UpdatePeriodControls()
     if self.state.xpMode == "overall" then
         self:RebuildOverallGraph()
-    elseif self.state.xpMode == "skills" then
+    elseif self:IsSkillMode(self.state.xpMode) then
         self:RebuildSkillGraph(not resetScroll)
     end
     self:BuildCalendarSheet(true)
@@ -507,7 +617,7 @@ function ExperienceHistoryPage:BuildCalendarSheet(onlyIfDatesChanged)
             and self.tracker:GainDates(
                 self.calendarYear,
                 self.calendarMonth,
-                self.state.xpMode == "skills" and self.selectedSkillID or nil
+                self:IsSkillMode(self.state.xpMode) and self.selectedSkillID or nil
             )
         or {}
     local unchanged = self.calendarSheet ~= nil and sameKeys(gainDates, self.calendarDates)
@@ -567,40 +677,12 @@ end
 
 function ExperienceHistoryPage:BuildSkills(parent)
     self.skillPage = parent
-    local shell = SidebarLayout.Attach(parent, {
-        sidebarWidth = SIDEBAR_WIDTH,
-        gap = WORKSPACE_GAP,
-        sidebarColour = 0x17140FFF,
-        dividerColour = BORDER,
-        sidebarTitle = "SKILLS",
-        titleY = 1,
-        titleHeight = 26,
-    })
-    UI.Rectangle(parent, 0, 0, SIDEBAR_WIDTH, 28, 0x30281EFF)
-    shell.sidebarTitle:MoveToFront()
-    local entries = {}
-    for _, skill in ipairs(SkillCatalog.ordered) do
-        entries[#entries + 1] = {
-            id = skill.id,
-            label = skill.name,
-            icon = SkillIcons.SpriteID(skill.id),
-        }
-    end
-    self.skillList = SidebarList.new(parent, {
-        x = 0,
-        y = 28,
-        width = SIDEBAR_WIDTH,
-        height = math.max(80, parent.height - 28),
-        entries = entries,
-        selected = self.selectedSkillID,
-        entryIconScale = 150,
-        onSelect = function(skillID) self:SelectSkill(skillID) end,
-    })
-    self.skillList:Reveal(self.selectedSkillID, true)
-
-    self.skillWorkspace = shell.workspace
+    self.skillWorkspace = parent
     local skill = self.history.skillByID[self.selectedSkillID]
-    self.skillToolbar = self:BuildToolbar(self.skillWorkspace, formatNumber(skill.total) .. " XP")
+    self.skillToolbar = self:BuildToolbar(
+        self.skillWorkspace,
+        formatNumber(skill ~= nil and skill.total or 0) .. " XP"
+    )
     self:UpdateStatusControl(self.skillToolbar)
     self:RebuildSkillGraph()
 end
@@ -608,16 +690,7 @@ end
 function ExperienceHistoryPage:SelectSkill(skillID)
     local selected = SkillCatalog.byID[tonumber(skillID)]
     if selected == nil then return end
-    self.selectedSkillID = selected.id
-    self:EnsureHistory()
-    if self.skillToolbar ~= nil then
-        local history = self.history.skillByID[selected.id]
-        self.skillToolbar.totalText.content = formatNumber(history ~= nil and history.total or 0)
-            .. " XP"
-    end
-    self:SaveState()
-    self:RebuildSkillGraph()
-    if self.calendarParent ~= nil then self:BuildCalendarSheet() end
+    self:SetMode(skillModeID(selected.id), false)
 end
 
 -- Update the skill chart and daily list, building them on first use

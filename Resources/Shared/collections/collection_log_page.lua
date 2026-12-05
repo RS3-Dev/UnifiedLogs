@@ -8,7 +8,9 @@ local SidebarList = require("Resources/Shared/ui/sidebar_list")
 local ScrollableItemList = require("Resources/Shared/ui/scrollable_item_list")
 local SidebarLayout = require("Resources/Shared/ui/sidebar_layout")
 local GameData = require("Resources/Lib/game_data")
+local HoverPrefetch = require("Resources/Lib/hover_prefetch")
 local ProgressStyle = require("Resources/Shared/ui/progress_style")
+local LoadingState = require("Resources/Shared/ui/loading_state")
 
 local SIDEBAR_WIDTH = SidebarLayout.SIDEBAR_WIDTH
 local QUANTITY_MODE = ui.ObjectQuantityDisplayMode.ALWAYS or 2
@@ -120,9 +122,38 @@ function CollectionLogPage.new(parent, options)
         alignHorizontal = ui.AlignMode.BOTTOMRIGHT,
     })
 
+    if self.options.deferCollections then
+        self.objectCache = self.options.objectCache or self.objectCache or {}
+        local isAllowed = function()
+            if self.options.isVisible ~= nil and not self.options.isVisible() then return false end
+            if self.preparer ~= nil and self.preparer:HasVisibleWork() then return false end
+            return true
+        end
+        self.prefetch = HoverPrefetch.new({
+            delayTicks = 6,
+            cancelOnLeave = true,
+            isAllowed = isAllowed,
+            start = function(groupName) return self:StartGroupPrefetch(groupName, isAllowed) end,
+        })
+    end
+
     self:RebuildRegions(false)
     self:RebuildGrid(false)
     return self
+end
+
+-- Warm item progress variables and object metadata in the background while hovering a sidebar group.
+function CollectionLogPage:StartGroupPrefetch(groupName, isAllowed)
+    if groupName == nil or groupName == self.selected or groupName == self.aggregateSelection then
+        return nil
+    end
+    return HoverPrefetch.WarmEntries({ { name = groupName, entries = self.options.logs[groupName] } }, {
+        progress = self.options.progress,
+        objectCache = self.objectCache,
+        readValue = self.options.readValue,
+        resolveObject = self.options.resolveObject or GameData.CollectionObject,
+        isAllowed = isAllowed,
+    })
 end
 
 function CollectionLogPage:RebuildRegions(preserveScroll)
@@ -171,10 +202,19 @@ function CollectionLogPage:RebuildRegions(preserveScroll)
         end
         local complete = false
         if ProgressStyle.greenLogEnabled then
-            if self.options.deferCollections and self.selected == self.aggregateSelection then
-                complete = #items > 0 and self.preparer ~= nil
-                for _, item in ipairs(items) do
-                    if self.preparer == nil or self.preparer.complete[item] ~= true then complete = false; break end
+            if self.options.deferCollections then
+                if self.preparer ~= nil and self.selected == self.aggregateSelection then
+                    complete = #items > 0
+                    for _, item in ipairs(items) do
+                        if self.preparer.complete[item] ~= true then complete = false; break end
+                    end
+                elseif self.options.progress ~= nil then
+                    complete = CollectionEntries.IsComplete(items, {
+                        getValue = function(name) return self.options.progress:PeekValue(name) end,
+                        peekOnly = true,
+                        isCollected = self.options.isCollected,
+                        showProgress = self.options.showProgress,
+                    })
                 end
             else
                 complete = CollectionEntries.IsComplete(items, self.options)
@@ -197,6 +237,8 @@ function CollectionLogPage:RebuildRegions(preserveScroll)
             self.options.onStateChange(self.selected, self.search, true)
             self:RebuildGrid(false)
         end,
+        onHover = self.prefetch ~= nil and function(name) self.prefetch:Hover(name) end or nil,
+        onHoverLeave = self.prefetch ~= nil and function(name) self.prefetch:Leave(name) end or nil,
     })
     if #visible == 0 then
         self.emptySidebarText = UI.Text(
@@ -214,16 +256,27 @@ end
 
 function CollectionLogPage:DestroyGridContent()
     if self.preparer then self.preparer:Stop(); self.preparer = nil end
+    if self.loadingState ~= nil then self.loadingState:Destroy(); self.loadingState = nil end
     if self.itemLedger ~= nil then self.itemLedger:Destroy() end
     self.itemLedger = nil
     if self.itemScroll ~= nil then self.itemScroll:Destroy() end
     self.itemScroll = nil
 end
 
+function CollectionLogPage:UpdateLoadingOverlay()
+    local show = self.preparer ~= nil and not self.preparer:HasVisiblePrepared()
+    self.loadingState = LoadingState.Sync(self.loadingState, show, self.workspace, {
+        x = 0, y = 38, width = self.workspace.width, height = math.max(120, self.workspace.height - 38),
+        title = "Loading " .. tostring(self.selected or "collection") .. "...",
+        detail = "Reading item progress",
+    })
+end
+
 function CollectionLogPage:RebuildGrid(preserveScroll)
+    if self.prefetch ~= nil then self.prefetch:Cancel() end
     if self.preparer then self.preparer:Stop(); self.preparer = nil end
     if ProgressStyle.greenLogEnabled then
-        if self.options.deferCollections and self.selected == self.aggregateSelection and self.sidebarList then
+        if self.options.deferCollections and self.sidebarList then
             self.sidebarList:Select(self.selected)
         else
             self:RebuildRegions(true)
@@ -250,9 +303,9 @@ function CollectionLogPage:RebuildGrid(preserveScroll)
     local showProgress = self.options.showProgress ~= false
     local showGroupHeaders = self.options.groupAll and self.selected == self.aggregateSelection
     if self.options.progress and self.options.deferCollections then
-        self.options.progress.viewport = showGroupHeaders
+        self.options.progress.viewport = true
     end
-    if self.options.deferCollections and showGroupHeaders then
+    if self.options.deferCollections then
         self.objectCache = self.options.objectCache or self.objectCache or {}
         self.preparer = Preparer.Collection(self.options, function() self:RefreshPreparedProgress() end, self.objectCache)
     end
@@ -308,7 +361,13 @@ function CollectionLogPage:RebuildGrid(preserveScroll)
     self.itemLedger:Update(preparedGroups, {
         preserveScroll = preserveScroll,
     })
-    if self.preparer then self:RefreshPreparedProgress(); self.preparer:Start() end
+    if self.preparer then
+        self:RefreshPreparedProgress()
+        self:UpdateLoadingOverlay()
+        self.preparer:Start()
+    else
+        self:UpdateLoadingOverlay()
+    end
 end
 
 -- Only rebind pooled rows as bounded preparation jobs complete.
@@ -321,6 +380,7 @@ function CollectionLogPage:RefreshPreparedProgress()
     self.summary.content = self.options.showProgress == false and tostring(total) .. " items"
         or self.preparer.pending > 0 and "Loading..." or tostring(collected) .. "/" .. tostring(total)
     if self.itemLedger then self.itemLedger:Refresh() end
+    self:UpdateLoadingOverlay()
     if self.preparer.pending == 0 and not self.preparer.sidebarRefreshed and ProgressStyle.greenLogEnabled then
         self.preparer.sidebarRefreshed = true
         self:RebuildRegions(true)
@@ -328,6 +388,7 @@ function CollectionLogPage:RefreshPreparedProgress()
 end
 
 function CollectionLogPage:Destroy()
+    if self.prefetch ~= nil then self.prefetch:Destroy(); self.prefetch = nil end
     if self.searchDirty then
         self.searchDirty = false
         self.options.onStateChange(self.selected, self.search, true)

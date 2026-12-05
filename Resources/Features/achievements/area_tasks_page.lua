@@ -1,5 +1,6 @@
 -- Discover area task sets from native metadata and load only the selected area.
 local UI = require("Resources/Shared/ui/components")
+local LoadingState = require("Resources/Shared/ui/loading_state")
 local ClientConfig = require("Resources/Shared/client_config")
 local Read = ClientConfig.Read
 local Browser = require("Resources/Features/achievements/achievements_page")
@@ -10,7 +11,15 @@ function Page.new(parent, context)
     local self = setmetatable({ context = context, groups = {}, stopped = false }, Page)
     self.root = UI.ContentLayer(parent)
     self.root:SetSize(context.width, context.height)
-    self.loading = UI.Text(self.root, "Loading area tasks...", 12, 12, context.width - 24, 30)
+    self.loading = LoadingState.new(self.root, {
+        x = 0,
+        y = 0,
+        width = context.width,
+        height = context.height,
+        title = "Loading area tasks...",
+        detail = "Discovering area task sets",
+        backdrop = false,
+    })
     local namespace = config.Achievement
     if discoveryCache[namespace] then
         self.groups = discoveryCache[namespace]
@@ -65,7 +74,7 @@ function Page.new(parent, context)
                     end
                 end
             end
-            if cursor % 100 == 0 then coroutine.yield() end
+            if cursor % 120 == 0 then coroutine.yield() end
         end
         if next(self.groups) ~= nil then return end
         for key, value in pairs(identifiers or namespace) do
@@ -86,7 +95,7 @@ function Page.new(parent, context)
         local ok, reason = coroutine.resume(iterator)
         if not ok then
             Event.Logic.Unsubscribe(self.event)
-            self.loading.content = "Unable to read area task metadata."
+            if self.loading ~= nil then self.loading:SetError("Unable to read area task metadata.") end
             log("unifiedlogs area task discovery: ", tostring(reason))
         elseif coroutine.status(iterator) == "dead" then
             Event.Logic.Unsubscribe(self.event)
@@ -97,8 +106,7 @@ function Page.new(parent, context)
     return self
 end
 function Page:Build()
-    self.loading:Destroy()
-    self.loading = nil
+    if self.loading ~= nil then self.loading:Destroy(); self.loading = nil end
     local modes = {}
     for area, sets in pairs(self.groups) do
         local entries = {}
@@ -117,6 +125,8 @@ function Page:Build()
     self.browser = Browser.new(self.root, {
         width = self.root.width, height = self.root.height, section = { modes = modes },
         state = self.context.state, saveState = self.context.saveState, isVisible = self.context.isVisible,
+        asyncBuild = self.context.deferCollections,
+        cacheOwner = self.context.state, playerID = self.context.state.playerID,
         stateKeys = { mode = "areaTaskArea", search = "areaTaskSearch", filter = "areaTaskFilter" },
         sidebarTitle = "AREAS", orderView = "linear",
     })
@@ -125,6 +135,7 @@ function Page:RefreshAccountState() if self.browser then self.browser:RefreshAcc
 function Page:Destroy()
     self.stopped = true
     if self.event then Event.Logic.Unsubscribe(self.event) end
+    if self.loading ~= nil then self.loading:Destroy(); self.loading = nil end
     if self.browser then self.browser:Destroy() end
     self.root:Destroy()
 end

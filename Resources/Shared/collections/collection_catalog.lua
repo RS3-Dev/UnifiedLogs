@@ -33,25 +33,22 @@ local function decodeVariable(value)
 end
 
 -- Resolve a variable by name
-local function namedVariable(object, renamed)
+local function namedVariable(object, renamed, variables)
     local configName = property(object, "configName")
     if type(configName) ~= "string" or configName == "" then return nil end
-    local variables = var ~= nil and var.VarPlayer or nil
     local variableName = "ITEMLOG_ITEM_" .. configName
     variableName = renamed[variableName] or variableName
     return entry(variables, variableName) ~= nil and variableName or nil
 end
 
 -- Resolve an object's tracking variable
-local function objectVariable(object, fallback, renamed)
-    local params = config ~= nil and config.Param or nil
-    local tracking = entry(params, "COLLECTION_TRACKING_VAR")
-    local variableID = decodeVariable(paramValue(object, tracking))
+local function objectVariable(object, fallback, lookup)
+    local variableID = decodeVariable(paramValue(object, lookup.trackingParam))
     if variableID ~= nil then return variableID end
-    variableID = namedVariable(object, renamed)
+    variableID = namedVariable(object, lookup.renamed, lookup.varPlayer)
     if variableID ~= nil then return variableID end
     if type(fallback) ~= "string" or fallback == "" then return nil end
-    return renamed[fallback] or fallback
+    return lookup.renamed[fallback] or fallback
 end
 
 -- Read an object's display name
@@ -84,7 +81,7 @@ local function addRow(result, seen, row, lookup, yieldWork)
     local log = {}
     for index, object in ipairs(objects) do
         local label = objectName(object)
-        local trackingVariable = objectVariable(object, fallback[index], lookup.renamed)
+        local trackingVariable = objectVariable(object, fallback[index], lookup)
         log[index] = {
             v = trackingVariable,
             min = minimumProgress(object),
@@ -99,13 +96,13 @@ end
 
 local function addObjects(result, name, objectIDs, lookup, yieldWork)
     local fallback = lookup.names[normalized(name)] or {}
+    local objects = config ~= nil and config.Obj or nil
     local log = {}
     for index, objectID in ipairs(objectIDs) do
-        local objects = config ~= nil and config.Obj or nil
         local object = ClientConfig.FromID(objects, objectID)
         if object ~= nil then
             local label = objectName(object)
-            local trackingVariable = objectVariable(object, fallback[index], lookup.renamed)
+            local trackingVariable = objectVariable(object, fallback[index], lookup)
             log[#log + 1] = {
                 v = trackingVariable,
                 min = minimumProgress(object),
@@ -170,7 +167,12 @@ function CollectionCatalog.Build(options)
     options = options or {}
     local logs, seen = {}, {}
     -- Apply bundled renames, then patched ones over them
-    local lookup = { names = {}, renamed = {} }
+    local lookup = {
+        names = {},
+        renamed = {},
+        trackingParam = entry(config ~= nil and config.Param or nil, "COLLECTION_TRACKING_VAR"),
+        varPlayer = var ~= nil and var.VarPlayer or nil,
+    }
     for _, renames in ipairs({ RENAMED_TRACKING_NAMES, options.trackingNameRenames or {} }) do
         for from, to in pairs(renames) do
             lookup.renamed[from] = to

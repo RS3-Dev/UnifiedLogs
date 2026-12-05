@@ -75,6 +75,12 @@ function SidebarList.new(parent, options)
                 options.onSelect(entryID, selected, self.sources[entryID])
             end
         end,
+        _onEntryHover = type(options.onHover) == "function" and function(_, entryID)
+            options.onHover(entryID, self.sources[entryID])
+        end or nil,
+        _onEntryLeave = type(options.onHoverLeave) == "function" and function(_, entryID)
+            options.onHoverLeave(entryID, self.sources[entryID])
+        end or nil,
     })
     if not ok then
         self.host:Destroy()

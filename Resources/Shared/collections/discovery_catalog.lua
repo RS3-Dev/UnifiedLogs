@@ -18,20 +18,25 @@ end
 
 function Catalog.Menaphos(yieldWork)
     local result = { groups = {}, logs = {} }
+    local params = namespace("Param")
+    local titleParam = named(params, "ELRC_OBJECTIVE_TITLE")
+    local unlockParam = named(params, "COLLECTION_UNLOCK_OBJ")
+    local graphicParam = named(params, "ELRC_OBJECTIVE_GRAPHIC_UNLOCKED")
+    local hintParam = named(params, "ELRC_OBJECTIVE_HINT")
     for _, category in ipairs({ { "Insects", "INSECT" }, { "Jewels", "GEM" }, { "Cats", "CAT" } }) do
         local entries = {}
         for _, pair in ipairs(enum("MENAPHOS_COLLECTIONS_" .. category[2])) do
             local source = pair[2]
             local variable = read(source, "configName")
-            local label = parameter(source, "ELRC_OBJECTIVE_TITLE")
+            local label = param(source, titleParam)
             if type(variable) == "string" and type(label) == "string" then
-                local objectID = identifier(parameter(source, "COLLECTION_UNLOCK_OBJ"))
+                local objectID = identifier(param(source, unlockParam))
                 if objectID ~= nil and objectID < 0 then objectID = nil end
                 entries[#entries + 1] = {
                     v = variable, label = label,
                     objectID = objectID,
-                    spriteID = identifier(parameter(source, "ELRC_OBJECTIVE_GRAPHIC_UNLOCKED")),
-                    hint = parameter(source, "ELRC_OBJECTIVE_HINT"),
+                    spriteID = identifier(param(source, graphicParam)),
+                    hint = param(source, hintParam),
                 }
             end
             if yieldWork then yieldWork() end
@@ -44,6 +49,12 @@ end
 
 function Catalog.Totems(yieldWork)
     local result = { groups = {}, logs = {} }
+    local params = namespace("Param")
+    local ingredientParams = {
+        named(params, "RECIPE_INGREDIENT_TYPE_1"),
+        named(params, "RECIPE_INGREDIENT_TYPE_2"),
+        named(params, "RECIPE_INGREDIENT_TYPE_3"),
+    }
     for _, pair in ipairs(enum("DINO_TOTEM_LIST")) do
         local source = pair[2]
         local configName, label = read(source, "configName"), read(source, "name")
@@ -51,7 +62,7 @@ function Catalog.Totems(yieldWork)
         if token ~= nil and type(label) == "string" then
             local entries = {}
             for index = 1, 3 do
-                local objectID = identifier(parameter(source, "RECIPE_INGREDIENT_TYPE_" .. index))
+                local objectID = identifier(param(source, ingredientParams[index]))
                 if objectID ~= nil and objectID >= 0 then
                     local prefix = "DINO_TOTEM_" .. token .. "_PIECE_" .. index
                     entries[#entries + 1] = {
@@ -76,6 +87,9 @@ end
 
 function Catalog.Souls(yieldWork)
     local byNPC, entries = {}, {}
+    local params = namespace("Param")
+    local nameParam = named(params, "SLAYER_POD_NAME")
+    local objParam = named(params, "SLAYER_POD_OBJ")
     for _, pair in ipairs(enum("SLAYER_POD_MONSTER_STRUCT")) do
         local npcID = identifier(pair[1])
         if npcID ~= nil then byNPC[npcID] = pair[2] end
@@ -85,8 +99,8 @@ function Catalog.Souls(yieldWork)
         local slot, npcID = identifier(pair[1]), identifier(pair[2])
         local source = npcID ~= nil and byNPC[npcID] or nil
         if slot ~= nil and slot >= 1 and slot % 1 == 0 and source ~= nil and not seen[slot] then
-            local label = parameter(source, "SLAYER_POD_NAME")
-            local objectID = identifier(parameter(source, "SLAYER_POD_OBJ"))
+            local label = param(source, nameParam)
+            local objectID = identifier(param(source, objParam))
             if type(label) == "string" and objectID ~= nil and objectID >= 0 then
                 local index = slot - 1
                 entries[#entries + 1] = {

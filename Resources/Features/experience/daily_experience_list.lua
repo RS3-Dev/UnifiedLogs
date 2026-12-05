@@ -1,22 +1,15 @@
 -- Render the daily experience list
 local UI = require("Resources/Shared/ui/components")
+local VirtualPool = require("Resources/Shared/ui/virtual_pool")
 local DailyExperienceList = {}
 DailyExperienceList.__index = DailyExperienceList
 
-local HEADER = 0x2A231BFF
-local ROW_ODD = 0x17130FFF
-local ROW_EVEN = 0x1D1914FF
-local BORDER = 0x3E3327FF
-local DIVIDER = 0x30271EFF
-local MUTED = 0x928776FF
-local TEXT = 0xB8AD98FF
-local GOLD = 0xF2C66DFF
-
--- Set daily list visibility
-local function setVisible(component, visible) component.hidden = not visible end
+local HEADER, ROW_ODD, ROW_EVEN = 0x2A231BFF, 0x17130FFF, 0x1D1914FF
+local BORDER, DIVIDER, MUTED, TEXT, GOLD = 0x3E3327FF, 0x30271EFF, 0x928776FF, 0xB8AD98FF, 0xF2C66DFF
+local setVisible = VirtualPool.SetVisible
 
 function DailyExperienceList:_CreateSlot()
-    local root = UI.ContentLayer(self.rowLayer)
+    local root = UI.NewComponent(ui.Layer, self.rowLayer)
     root.clickthrough = true
     local slot = {
         root = root,
@@ -97,9 +90,7 @@ function DailyExperienceList:Refresh()
     end
 
     local needed = math.max(0, last - first + 1)
-    while #self.pool < needed do
-        self:_CreateSlot()
-    end
+    VirtualPool.Ensure(self.pool, needed, function() return self:_CreateSlot() end)
     for poolIndex, slot in ipairs(self.pool) do
         local rowIndex = first + poolIndex - 1
         if poolIndex <= needed and self.rows[rowIndex] ~= nil then
